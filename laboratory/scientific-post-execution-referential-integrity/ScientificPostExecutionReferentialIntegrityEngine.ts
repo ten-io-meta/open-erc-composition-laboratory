@@ -1212,23 +1212,18 @@ export class ScientificPostExecutionReferentialIntegrityEngine {
                     "HOLD"
             );
 
-        const newlyAssimilated =
-            assimilations.filter(
-                item =>
-                    item.assimilated === true
-            );
-
-        const newlyStrengthened =
-            strengthened.filter(
-                item =>
-                    item.assimilated === true
-            );
-
-        const newlyChallenged =
-            challenged.filter(
-                item =>
-                    item.assimilated === true
-            );
+        const observationReviewEvidenceIds = assimilations
+            .filter(item => item.reinterpretation === true ||
+                (item.action !== "HOLD" && (
+                    (item.assimilated && item.observationIdentityStatus !== "VERIFIED") ||
+                    item.replicationClassification === "NOT_APPLICABLE"
+                )))
+            .map(item => item.evidenceId);
+        const newlyAssimilated = assimilations.filter(
+            item => item.assimilated === true && item.observationIdentityStatus === "VERIFIED"
+        );
+        const newlyStrengthened = newlyAssimilated.filter(item => item.action === "STRENGTHEN");
+        const newlyChallenged = newlyAssimilated.filter(item => item.action === "CHALLENGE");
 
         const supportingEvidenceIds =
             this.unique(
@@ -1274,7 +1269,7 @@ export class ScientificPostExecutionReferentialIntegrityEngine {
                 .scientificReplicationPressure;
 
         const expectedTransition =
-            this.evidenceTransitionFor(
+            observationReviewEvidenceIds.length > 0 ? "HELD" : this.evidenceTransitionFor(
                 newlyStrengthened.length,
                 newlyChallenged.length,
                 held.length,
@@ -1289,6 +1284,7 @@ export class ScientificPostExecutionReferentialIntegrityEngine {
         }
 
         return (
+            this.sameSet(pressure.observationReviewEvidenceIds ?? [], observationReviewEvidenceIds) &&
             pressure.strengthened ===
                 strengthened.length &&
             pressure.challenged ===
@@ -1398,18 +1394,8 @@ export class ScientificPostExecutionReferentialIntegrityEngine {
                         ?.newlyAssimilated ??
                     0
                 ) &&
-            revision.supportingEvidenceAdded ===
-                (
-                    pressure
-                        ?.strengthened ??
-                    0
-                ) &&
-            revision.contradictoryEvidenceAdded ===
-                (
-                    pressure
-                        ?.challenged ??
-                    0
-                ) &&
+            revision.supportingEvidenceAdded === (pressure?.supportingEvidenceIds?.length ?? 0) &&
+            revision.contradictoryEvidenceAdded === (pressure?.contradictoryEvidenceIds?.length ?? 0) &&
             this.sameSet(
                 revision.repositoriesObserved,
                 repositoriesObserved

@@ -1,3 +1,5 @@
+import type { GroundedExplanation } from "./HypothesisRefinementEngine.js";
+
 export interface RefinedHypothesis {
 
     refinedHypothesisId: string;
@@ -15,5 +17,7 @@ export interface RefinedHypothesis {
     priority: "HIGH" | "MEDIUM" | "LOW";
 
     rationale: string;
+
+    explanations?: GroundedExplanation[];
 
 }

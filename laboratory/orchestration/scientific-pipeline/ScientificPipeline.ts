@@ -1,3 +1,16 @@
+import { createHash } from "node:crypto";
+import { observationClaim } from "../../scientific-execution-runtime/PinnedObservationBuild.js";
+import type { ScientificExecutionRuntimeOptions } from "../../scientific-execution-runtime/ScientificExecutionRuntimeOptions.js";
+import type { ScientificMemoryResult } from "../../scientific-memory/ScientificMemoryResult.js";
+import type { ScientificRuntimeExecution } from "../../scientific-execution-runtime/ScientificRuntimeExecution.js";
+import type { ScientificExecutionObservation } from "../../scientific-execution-observation/ScientificExecutionObservation.js";
+import type { ScientificExecutionEvidence } from "../../scientific-execution-evidence/ScientificExecutionEvidence.js";
+
+import type { ScientificRuntimeExecutionResult } from "../../scientific-execution-runtime/ScientificRuntimeExecutionResult.js";
+import type { ScientificExecutionObservationResult } from "../../scientific-execution-observation/ScientificExecutionObservationResult.js";
+import type { ScientificExecutionEvidenceResult } from "../../scientific-execution-evidence/ScientificExecutionEvidenceResult.js";
+import type { ScientificObservationVerifier } from "../../scientific-evidence-assimilation/ScientificEvidenceAssimilationEngine.js";
+
 import type {
     GitHubRepositoryIntelligenceResult
 } from "../../github-adapter/GitHubRepositoryIntelligence.js";
@@ -88,7 +101,7 @@ import {
 } from "../../scientific-execution-runtime/ScientificExecutionRuntimeEngine.js";
 
 import {
-    ScientificRuntimeOutcomeAdapter
+    ScientificRuntimeOutcomeAdapter, runtimeExecutionKey
 } from "../../scientific-runtime-outcome-adapter/ScientificRuntimeOutcomeAdapter.js";
 
 import {
@@ -218,9 +231,31 @@ interface ScientificSourceManifest {
 
 }
 
+export interface ReviewedExperimentalCapability {
+    id: string;
+    run(runtime: ScientificExecutionRuntimeEngine): unknown;
+}
+
+type RuntimeObservationVerifier = (
+    match: Parameters<ScientificObservationVerifier>[0],
+    context: {
+        execution: Readonly<ScientificRuntimeExecution>;
+        observation: Readonly<ScientificExecutionObservation>;
+        evidence: Readonly<ScientificExecutionEvidence>;
+    }
+) => ReturnType<ScientificObservationVerifier>;
+
 export interface ScientificPipelineInput {
 
     campaignId: string;
+
+    reviewedCapability?: ReviewedExperimentalCapability;
+
+    verifyObservation?: RuntimeObservationVerifier;
+
+    supervisedHardhat?: ScientificExecutionRuntimeOptions["supervisedHardhat"];
+
+    readPrevious?: <T>(directory: string, filename: string) => Promise<T | null>;
 
     sourceIndependenceAssessments:
     SourceIndependenceAssessment[];
@@ -252,6 +287,72 @@ export interface ScientificPipelineInput {
 }
 
 export class ScientificPipeline {
+
+    buildRetestQueue(
+        campaignId: string,
+        revision: Parameters<ScientificRetestPlannerEngine["build"]>[1],
+        autonomous: Parameters<ScientificExperimentQueueEngine["build"]>[1]
+    ) {
+        const scientificRetestPlanner = new ScientificRetestPlannerEngine().build(campaignId, revision);
+        const scientificRetestExperiments = new ScientificRetestExperimentEngine().build(campaignId, scientificRetestPlanner);
+        const scientificExperimentQueue = new ScientificExperimentQueueEngine().build(
+            campaignId, autonomous, scientificRetestExperiments
+        );
+        return { scientificRetestPlanner, scientificRetestExperiments, scientificExperimentQueue };
+    }
+
+    assessEvidence(...inputs: Parameters<ScientificEvidenceAssimilationEngine["build"]>) {
+        const scientificEvidenceAssimilation = new ScientificEvidenceAssimilationEngine().build(...inputs);
+        const scientificKnowledgeEvidenceReconciliation =
+            new ScientificKnowledgeEvidenceReconciliationEngine().build(inputs[1], scientificEvidenceAssimilation);
+        const scientificBeliefRevision =
+            new ScientificBeliefRevisionEngine().build(scientificKnowledgeEvidenceReconciliation);
+        const scientificBeliefTransitionAuthorization =
+            new ScientificBeliefTransitionAuthorizationEngine().build(scientificBeliefRevision);
+        const scientificBeliefStateTransition = new ScientificBeliefStateTransitionEngine().build(
+            scientificBeliefTransitionAuthorization, scientificEvidenceAssimilation
+        );
+        return {
+            scientificEvidenceAssimilation, scientificKnowledgeEvidenceReconciliation,
+            scientificBeliefRevision, scientificBeliefTransitionAuthorization,
+            scientificBeliefStateTransition
+        };
+    }
+
+
+    bindRuntimeObservationVerifier(
+        verifyObservation: RuntimeObservationVerifier,
+        runtime: ScientificRuntimeExecutionResult,
+        observations: ScientificExecutionObservationResult,
+        evidence: ScientificExecutionEvidenceResult
+    ): ScientificObservationVerifier {
+        return match => {
+            const items = evidence.evidence.filter(entry => entry.evidenceId === match.evidenceId);
+            if (items.length !== 1) return null;
+            const [item] = items;
+            const rows = observations.observations.filter(entry => entry.observationId === item.observationId);
+            if (rows.length !== 1) return null;
+            const [observation] = rows;
+
+            // A locator must belong to the same runtime lineage before the
+            // trusted verifier evaluates the acquisition, claim and scope.
+            const key = runtimeExecutionKey(observation);
+            if (
+                runtimeExecutionKey(item) !== key ||
+                runtimeExecutionKey({ ...match, targetId: item.targetId }) !== key ||
+                item.campaignId !== match.campaignId ||
+                match.repository !== item.repository ||
+                observation.repository !== item.repository
+            ) return null;
+
+            const executions = runtime.executions.filter(entry => runtimeExecutionKey(entry) === key);
+            if (executions.length !== 1) return null;
+            const [execution] = executions;
+            if (execution.repository !== item.repository ||
+                (execution.status !== "SUCCESS" && execution.status !== "FAILURE")) return null;
+            return verifyObservation(match, { execution, observation, evidence: item });
+        };
+    }
 
     async run(
         input: ScientificPipelineInput
@@ -302,53 +403,33 @@ const autonomousExperiments =
          * 4. Load previous scientific evolution.
          */
 
+    const readHistory = input.readPrevious ?? (<T>(directory: string, filename: string) =>
+        this.loadOptionalJson<T>("./" + directory + "/" + filename));
+
     const previousScientificEvolution =
-    await this.loadOptionalJson<
-        ScientificKnowledgeEvolutionResult
-    >(
-        "./scientific-knowledge-evolution-results/" +
-        "OECL-V2-SCIENTIFIC-KNOWLEDGE-EVOLUTION.json"
-    );
+    await readHistory<ScientificKnowledgeEvolutionResult>("scientific-knowledge-evolution-results", "OECL-V2-SCIENTIFIC-KNOWLEDGE-EVOLUTION.json");
 
 const previousScientificEvidenceAssimilation =
-    await this.loadOptionalJson<
-        ScientificEvidenceAssimilationResult
-    >(
-        "./scientific-evidence-assimilation-results/" +
-        "OECL-V2-SCIENTIFIC-EVIDENCE-ASSIMILATION.json"
-    );
+    await readHistory<ScientificEvidenceAssimilationResult>("scientific-evidence-assimilation-results", "OECL-V2-SCIENTIFIC-EVIDENCE-ASSIMILATION.json");
 
-const effectivePreviousScientificEvolution:
-    ScientificKnowledgeEvolutionResult | null =
-        previousScientificEvolution
-            ? {
-                ...previousScientificEvolution,
+const priorAssimilation =
+    previousScientificEvidenceAssimilation &&
+    previousScientificEvidenceAssimilation.campaignId === previousScientificEvolution?.campaignId &&
+    (previousScientificEvidenceAssimilation.errors?.length ?? 0) === 0
+        ? previousScientificEvidenceAssimilation
+        : null;
 
-                states:
-                    previousScientificEvidenceAssimilation
-                        ?.campaignId ===
-                    previousScientificEvolution.campaignId
-                        ? previousScientificEvidenceAssimilation.states
-                        : previousScientificEvolution.states
-            }
-            : null;
-            const recentlyStrengthenedKnowledgeIds =
-    new Set(
-        (
-            previousScientificEvidenceAssimilation
-                ?.assimilations ??
-            []
-        )
-            .filter(
-                assimilation =>
-                    assimilation.assimilated === true &&
-                    assimilation.action === "STRENGTHEN"
-            )
-            .map(
-                assimilation =>
-                    assimilation.knowledgeId
-            )
-    );
+const effectivePreviousScientificEvolution = previousScientificEvolution && {
+    ...previousScientificEvolution,
+    states: priorAssimilation?.states ?? previousScientificEvolution.states
+};
+
+const recentlyStrengthenedKnowledgeIds = new Set(
+    (priorAssimilation?.assimilations ?? [])
+        .filter(item => item.assimilated && item.observationIdentityStatus === "VERIFIED" &&
+            item.action === "STRENGTHEN")
+        .map(item => item.knowledgeId)
+);
         /*
          * 5. Build scientific knowledge evolution.
          */
@@ -363,17 +444,57 @@ const effectivePreviousScientificEvolution:
                 recentlyStrengthenedKnowledgeIds
             );
 
+        const explicit = input.supervisedHardhat?.checkout ? input.supervisedHardhat : undefined;
+        const procedurePin = explicit && createHash("sha256").update(JSON.stringify([
+            explicit.trustedPlanSha256, explicit.repository, explicit.filePath, explicit.selector,
+            explicit.build.compilerVersion, explicit.build.compilerSha256, explicit.build.entry,
+            explicit.build.contract, explicit.build.evmVersion, [...explicit.build.sources].sort()
+        ])).digest("hex");
+        let exactCounterevidenceBound = false;
+        if (explicit) {
+            const claim = observationClaim(explicit.plan);
+            if (claim !== explicit.plan.claim) throw new Error("OECL_SUPERVISED_TASK_UNRESOLVED");
+            const id = explicit.targetId;
+            const prior = effectivePreviousScientificEvolution?.states.find(state => state.knowledgeId === id);
+            if ((prior && (prior.statement !== claim || (prior.preregisteredProcedureSha256 &&
+                prior.preregisteredProcedureSha256 !== procedurePin))) || scientificKnowledgeEvolution.states.some(
+                state => state.knowledgeId === id && state.statement !== claim
+            )) throw new Error("OECL_SUPERVISED_TASK_UNRESOLVED");
+            exactCounterevidenceBound = !prior || prior.preregisteredProcedureSha256 === procedurePin;
+            const metadata = { knowledgeId: id, statement: claim, sourceConclusionId: id,
+                sourcePatternId: id, sourcePatternRelation: claim, originTargetId: "PREREGISTERED:" + id };
+            const now = new Date().toISOString();
+            const known = scientificKnowledgeEvolution.states.findIndex(state => state.knowledgeId === id);
+            if (known >= 0) scientificKnowledgeEvolution.states.splice(known, 1);
+            scientificKnowledgeEvolution.states.push(prior ? {
+                ...prior, lastObservedAt: now, campaignsObserved: prior.campaignsObserved + 1
+            } : {
+                ...metadata, preregisteredProcedureSha256: procedurePin, status: "EMERGING", confidence: 0, independentSources: 0, campaignsObserved: 1,
+                consecutiveStableCampaigns: 0, contradictionCount: 0, supportingEvidenceIds: [],
+                contradictoryEvidenceIds: [], supportingEvidenceIdentities: [], contradictoryEvidenceIdentities: [],
+                supportingEvidenceRepositories: [], contradictoryEvidenceRepositories: [], validationStatus: "NOT_EVALUATED",
+                maturityLevel: "NEW", confidenceTrend: "INSUFFICIENT_DATA", evolutionVelocity: "INSUFFICIENT_DATA",
+                confidenceHistory: [0], sourceHistory: [0], statusHistory: ["EMERGING"], trajectory: [id],
+                firstObservedAt: now, lastObservedAt: now, lastStatusChangeAt: null, lastPromotionAt: null,
+                lastDegradationAt: null
+            });
+            const previousEvolution = scientificKnowledgeEvolution.evolutions.findIndex(entry => entry.knowledgeId === id);
+            if (previousEvolution >= 0) scientificKnowledgeEvolution.evolutions.splice(previousEvolution, 1);
+            scientificKnowledgeEvolution.evolutions.push({
+                ...metadata, evolutionId: "preregistered:" + id, evolutionType: prior ? "UNCHANGED" : "DISCOVERED",
+                previousStatus: prior?.status ?? null, currentStatus: prior?.status ?? "EMERGING",
+                confidenceBefore: prior?.confidence ?? 0, confidenceAfter: prior?.confidence ?? 0, confidenceDelta: 0,
+                sourcesBefore: prior?.independentSources ?? 0, sourcesAfter: prior?.independentSources ?? 0, sourceDelta: 0,
+                campaignsObserved: (prior?.campaignsObserved ?? 0) + 1, explanation: "Operator-preregistered local claim."
+            });
+        }
+
         /*
          * 6. Load previous evidence accumulator.
          */
 
         const previousEvidenceAccumulator =
-            await this.loadOptionalJson<
-                ScientificEvidenceAccumulatorResult
-            >(
-                "./scientific-evidence-accumulator-results/" +
-                "OECL-V2-SCIENTIFIC-EVIDENCE-ACCUMULATOR.json"
-            );
+            await readHistory<ScientificEvidenceAccumulatorResult>("scientific-evidence-accumulator-results", "OECL-V2-SCIENTIFIC-EVIDENCE-ACCUMULATOR.json");
 
         /*
          * 7. Accumulate scientific evidence.
@@ -392,7 +513,12 @@ const effectivePreviousScientificEvolution:
         const scientificMemory =
             await new ScientificMemoryEngine().build(
                 input.campaignId,
-                scientificKnowledgeEvolution
+                scientificKnowledgeEvolution,
+                input.readPrevious
+                    ? (await readHistory<ScientificMemoryResult>(
+                        "scientific-memory-results", "OECL-V2-SCIENTIFIC-MEMORY.json"
+                    ))?.currentMemory ?? null
+                    : undefined
             );
 
         /*
@@ -424,33 +550,34 @@ const effectivePreviousScientificEvolution:
          * 11. Build scientific retest plans.
          */
 
-        const scientificRetestPlanner =
-            new ScientificRetestPlannerEngine().build(
-                input.campaignId,
-                scientificRevision
-            );
+        const { scientificRetestPlanner, scientificRetestExperiments, scientificExperimentQueue } =
+            this.buildRetestQueue(input.campaignId, scientificRevision, autonomousExperiments);
 
-        /*
-         * 12. Build scientific retest experiments.
-         */
-
-        const scientificRetestExperiments =
-            new ScientificRetestExperimentEngine().build(
-                input.campaignId,
-                scientificRetestPlanner
-            );
-
-        /*
-         * 13. Build unified scientific experiment queue.
-         */
-
-        const scientificExperimentQueue =
-            new ScientificExperimentQueueEngine().build(
-                input.campaignId,
-                autonomousExperiments,
-                scientificRetestExperiments
-            );
-
+        if (explicit) {
+            const { plan, targetId, repository } = explicit;
+            const challengeCondition = `Verified measurement differs from ${plan.expectedAfter}.`;
+            scientificExperimentQueue.queue.push({
+                queueItemId: "preregistered:" + targetId, origin: "RETEST",
+                priorityScore: 0, knowledgeGainScore: 0, queueScore: 0,
+                experiment: {
+                    experimentId: "preregistered:" + targetId, title: plan.claim, objective: plan.claim,
+                    targetType: "THEORY_VALIDATION", targetId, sourceConclusionId: targetId,
+                    sourceIds: [], targetEvidenceIds: [plan.scope], hypothesis: plan.claim,
+                    supportCondition: plan.claim, challengeCondition,
+                    scientificCriteria: { relation: plan.claim,
+                        support: { expectedPolarity: "SUPPORT", condition: plan.claim },
+                        challenge: { expectedPolarity: "CHALLENGE", condition: challengeCondition },
+                        inconclusive: { whenNoScientificPolarity: true } },
+                    priority: "MEDIUM", requiredEvidence: ["supervised executable test measurement"],
+                    recommendedRepositories: [repository],
+                    variables: { independent: [], dependent: [], controlled: [] },
+                    procedure: ["Observe the preregistered transaction."], successCriteria: [],
+                    failureCriteria: [], expectedOutcome: plan.expectedAfter, estimatedKnowledgeGain: 0
+                }
+            });
+            scientificExperimentQueue.statistics.total++;
+            scientificExperimentQueue.statistics.retest++;
+        }
         /*
          * 14. Build scientific experiment execution tasks.
          */
@@ -493,6 +620,30 @@ const scientificExecutionPlans =
         scientificExecutionCapabilities
     );
 
+if (explicit) {
+    const plan = scientificExecutionPlans.plans.find(item => item.experimentId === "preregistered:" + explicit.targetId);
+    if (!plan) throw new Error("OECL_SUPERVISED_TASK_UNRESOLVED");
+    const step = plan.steps.find(item => item.stepType === "TEST_EXECUTION");
+    if (!step) throw new Error("OECL_SUPERVISED_TASK_UNRESOLVED");
+    plan.steps = [step];
+    step.status = "READY";
+    plan.executionReady = true;
+    plan.totalSteps = plan.readySteps = 1;
+    plan.blockedSteps = 0;
+    const steps = scientificExecutionPlans.plans.flatMap(item => item.steps);
+    const statistics = scientificExecutionPlans.statistics;
+    statistics.totalSteps = steps.length;
+    statistics.readyPlans = scientificExecutionPlans.plans.filter(item => item.executionReady).length;
+    statistics.blockedPlans = statistics.plans - statistics.readyPlans;
+    statistics.sourceReingestionSteps = steps.filter(item => item.stepType === "SOURCE_REINGESTION").length;
+    statistics.staticAnalysisSteps = steps.filter(item => item.stepType === "STATIC_ANALYSIS").length;
+    statistics.testExecutionSteps = steps.filter(item => item.stepType === "TEST_EXECUTION").length;
+    statistics.invariantValidationSteps = steps.filter(item => item.stepType === "INVARIANT_VALIDATION").length;
+    statistics.evidenceCollectionSteps = steps.filter(item => item.stepType === "EVIDENCE_COLLECTION").length;
+    statistics.manualReviewSteps = steps.filter(item => item.stepType === "MANUAL_REVIEW").length;
+    statistics.averageStepsPerPlan = Math.round(steps.length / statistics.plans);
+}
+
 /*
  * Build executable scientific specifications.
  */
@@ -513,6 +664,24 @@ const scientificExecutionSpecifications:
             repositoryLocalPaths
         );
 
+
+if (explicit) {
+    const plan = scientificExecutionPlans.plans.find(item => item.experimentId === "preregistered:" + explicit.targetId)!;
+    const [step] = plan.steps;
+    const existing = scientificExecutionSpecifications.specifications.find(item => item.stepId === step.stepId);
+    if (!existing) throw new Error("OECL_SUPERVISED_TASK_UNRESOLVED");
+    Object.assign(existing, {
+        repository: explicit.repository, workingDirectory: explicit.checkout,
+        command: "supervised local transaction", resolutionStatus: "EXECUTABLE",
+        unresolvedReasons: [], testSelector: explicit.selector,
+        selectedExecutableTarget: { repository: explicit.repository, filePath: explicit.filePath,
+            selector: explicit.selector, type: "TEST", framework: "HARDHAT" }
+    });
+    const statistics = scientificExecutionSpecifications.statistics;
+    statistics.executable = scientificExecutionSpecifications.specifications.filter(item => item.resolutionStatus === "EXECUTABLE").length;
+    statistics.unresolved = statistics.total - statistics.executable;
+}
+
 /*
         
  * 17. Build initial scientific execution outcomes.
@@ -528,11 +697,33 @@ const scientificExecutionOutcomes =
  * 18. Execute supported scientific runtime steps.
  */
 
+const supervised = input.supervisedHardhat;
+if (supervised) {
+    const admitted = scientificExecutionPlans.plans.flatMap(plan =>
+        plan.executionReady && plan.targetId === supervised.targetId &&
+        plan.scientificCriteria?.relation === supervised.plan.claim &&
+        plan.targetEvidenceIds.includes(supervised.plan.scope)
+            ? plan.steps.filter(step => scientificExecutionSpecifications.specifications.some(specification =>
+                specification.executionPlanId === plan.executionPlanId &&
+                specification.stepId === step.stepId && specification.resolutionStatus === "EXECUTABLE" &&
+                specification.repository === supervised.repository &&
+                specification.selectedExecutableTarget?.filePath === supervised.filePath &&
+                specification.selectedExecutableTarget?.selector === supervised.selector))
+            : []
+    );
+    const knowledge = scientificKnowledgeEvolution.states.filter(state =>
+        (state.knowledgeId === supervised.targetId || "KNOWLEDGE:" + state.knowledgeId === supervised.targetId) &&
+        state.statement === observationClaim(supervised.plan)
+    );
+    if (admitted.length !== 1 || knowledge.length !== 1) throw new Error("OECL_SUPERVISED_TASK_UNRESOLVED");
+}
+const runtime = new ScientificExecutionRuntimeEngine();
 const scientificExecutionRuntime =
-    await new ScientificExecutionRuntimeEngine().build(
+    await runtime.build(
         input.campaignId,
         scientificExecutionPlans,
-        scientificExecutionSpecifications
+        scientificExecutionSpecifications,
+        { supervisedHardhat: supervised, exactCounterevidenceBound }
     );
 
 /*
@@ -619,48 +810,38 @@ const scientificKnowledgeEvidenceMatches =
  * 24. Assimilate matched execution evidence into knowledge states.
  */
 
-const scientificEvidenceAssimilation =
-    new ScientificEvidenceAssimilationEngine().build(
-        input.campaignId,
-        scientificKnowledgeEvolution,
-        scientificKnowledgeEvidenceMatches
-    );
-    /*
- * 25. Reconcile assimilated execution evidence with
- *     scientific knowledge evolution.
- */
-
-const scientificKnowledgeEvidenceReconciliation =
-    new ScientificKnowledgeEvidenceReconciliationEngine().build(
-        scientificKnowledgeEvolution,
-        scientificEvidenceAssimilation
-    );
-    /*
- * 26. Assess post-execution scientific belief revision.
- *
- * This stage interprets reconciled scientific evidence pressure
- * without automatically mutating confidence, status or
- * independent-source counts.
- */
-const scientificBeliefRevision =
-    new ScientificBeliefRevisionEngine().build(
-        scientificKnowledgeEvidenceReconciliation
-    );
-    /*
- * 27. Authorize scientifically justified belief-transition direction.
- *
- * Authorization does not mutate confidence, lifecycle status
- * or independent-source counts.
- */
-const scientificBeliefTransitionAuthorization =
-    new ScientificBeliefTransitionAuthorizationEngine().build(
-        scientificBeliefRevision
-    );
-
-    const scientificBeliefStateTransition =
-    new ScientificBeliefStateTransitionEngine().build(
+const verifyObservation: RuntimeObservationVerifier | undefined = supervised
+    ? (match, { execution, evidence }) => {
+        const measured = execution.supervisedObservation;
+        const knowledge = scientificKnowledgeEvolution.states.find(state => state.knowledgeId === match.knowledgeId);
+        const supported = measured?.verdict === "SUPPORT" && match.feedbackAction === "STRENGTHEN";
+        const challenged = measured?.verdict === "PREDICTION_MISMATCH" && explicit &&
+            exactCounterevidenceBound && match.knowledgeId === explicit.targetId &&
+            execution.experimentId === "preregistered:" + explicit.targetId &&
+            execution.runtime === "OECL_SUPERVISED_HARDHAT" &&
+            procedurePin === knowledge?.preregisteredProcedureSha256 &&
+            match.feedbackAction === "CHALLENGE";
+        if (!measured || (!supported && !challenged) ||
+            measured.capture.planSha256 !== supervised.trustedPlanSha256 ||
+            execution.targetId !== supervised.targetId || evidence.targetId !== supervised.targetId ||
+            execution.repository !== supervised.repository || match.repository !== supervised.repository ||
+            !match.targetEvidenceIds.includes(supervised.plan.scope) ||
+            knowledge?.statement !== observationClaim(supervised.plan)) return null;
+        return { acquisition: measured.acquisitionId, position: measured.capture.transaction.hash,
+            scope: supervised.plan.scope };
+    }
+    : input.verifyObservation;
+const {
+        scientificEvidenceAssimilation,
+        scientificKnowledgeEvidenceReconciliation,
+        scientificBeliefRevision,
         scientificBeliefTransitionAuthorization,
-        scientificEvidenceAssimilation
+        scientificBeliefStateTransition
+    } = this.assessEvidence(
+        input.campaignId, scientificKnowledgeEvolution, scientificKnowledgeEvidenceMatches,
+        verifyObservation && this.bindRuntimeObservationVerifier(
+            verifyObservation, scientificExecutionRuntime, scientificExecutionObservations, scientificExecutionEvidence
+        )
     );
     /*
      * 10.4H
@@ -680,8 +861,14 @@ const scientificBeliefTransitionAuthorization =
             scientificBeliefStateTransition
         );
 
+    const capability = input.reviewedCapability;
+    const reviewedExperiment = capability && {
+        capabilityId: capability.id,
+        result: capability.run(runtime)
+    };
       return {
 
+    ...(reviewedExperiment ? { reviewedExperiment } : {}),
     knowledgeConsolidation,
 
     scientificValidation,

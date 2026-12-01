@@ -30,6 +30,9 @@ export type ScientificEvolutionVelocity =
 
 export interface ScientificKnowledgeState {
 
+    /** Pins the revision and procedure behind an explicitly preregistered claim. */
+    preregisteredProcedureSha256?: string;
+
     knowledgeId: string;
 
     sourceConclusionId: string;

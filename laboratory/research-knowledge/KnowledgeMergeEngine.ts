@@ -586,12 +586,8 @@ export class KnowledgeMergeEngine {
     const independentSources =
         independence.establishedIndependentSources;
 
-    if (
-        entry.unsupported >
-        entry.confirmed +
-        entry.partial
-    ) {
-        return "REJECTED";
+    if (!(entry.confirmed > 0)) {
+        return "EMERGING";
     }
 
     if (

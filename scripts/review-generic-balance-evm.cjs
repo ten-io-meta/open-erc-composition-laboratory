@@ -8,7 +8,7 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const path=require("node:path");
 const crypto=require("node:crypto");
-const {verifyPlan,verifyWitness}=require("../laboratory/scientific-open-source-worker/GenericBalanceEvmProtocol.cjs");
+const {verifyPlan,verifyWitness,sha256,POLICY,executionSteps,UNMINED_RESULTS}=require("../laboratory/scientific-open-source-worker/GenericBalanceEvmProtocol.cjs");
 const digest=x=>crypto.createHash("sha256").update(JSON.stringify(x)).digest("hex");
 const ZERO="0x"+"0".repeat(40);
 const lower=s=>String(s).toLowerCase();
@@ -52,10 +52,10 @@ function independentlyReview(plan,w){
     assert.equal(d.receipt.method,"CONSTRUCTOR");
     assert.equal(d.receipt.methodSelector,"CREATE");
     assert.equal(d.receipt.toAddress,null);
-    assert.equal(p.cases.length,expectedSteps.length);
+    assert.equal(p.cases.length,executionSteps(plan,i,w.through).length);
     let previous={ownerBalance:"0",recipientBalance:"0",attackerBalance:"0",
       totalSupply:"0",attackerAllowance:"0"};
-    for(let j=0;j<expectedSteps.length;j++){
+    for(let j=0;j<p.cases.length;j++){
       const row=p.cases[j],e=expectedSteps[j];
       assert.equal(row.id,e[0]);assert.equal(row.execution,e[1]);
       assert.equal(row.signature,e[2]);
@@ -90,26 +90,22 @@ function independentlyReview(plan,w){
       }else{
         assert.equal(row.transactionMined,false);
         assert.equal(row.receipt,null);
-        assert.equal(row.simulation,"ETH_CALL_REVERT");
+        assert(UNMINED_RESULTS.includes(row.simulation));
         assert.equal(row.statePreserved,true);
         assert.deepEqual(row.before,row.after);
       }
       previous=row.after;
     }
     assert.deepEqual(p.finalState,previous);
-    assert.equal(p.finalState.ownerBalance,"65");
-    assert.equal(p.finalState.recipientBalance,"35");
     assert.equal(p.finalState.attackerBalance,"0");
     assert.equal(p.finalState.totalSupply,"100");
     assert.equal(p.finalState.attackerAllowance,"0");
   }
-  assert.equal(hashes.size,10);
-  assert.equal(w.minedReceiptCount,10);
-  assert.equal(w.unminedNegativeCount,6);
+  assert.equal(hashes.size,w.minedReceiptCount);
   return {schemaVersion:"OECL_GENERIC_BALANCE_INDEPENDENT_REVIEW_V1",
     planSha256:plan.planSha256,witnessSha256:digest(w),
     sourceGraphSha256:plan.sourceGraphSha256,
-    checkedMinedLocalReceipts:10,checkedUnminedSimulations:6,
+    checkedMinedLocalReceipts:w.minedReceiptCount,checkedUnminedSimulations:w.unminedNegativeCount,
     checkedBalanceConservation:true,checkedTokenSupply:true,
     scientificVerdict:"INCONCLUSIVE",compatibilityVerdict:"NOT_EVALUATED",
     candidateAdmission:"NOT_ADMITTED",
@@ -130,10 +126,123 @@ function reviewFiles(archivedDir,freshDir){
     JSON.stringify(result,null,2)+"\n");
   return result;
 }
+/**
+ * The caller must pin the finish bytes from a controlled local execution,
+ * outside the imported package. A package-supplied digest grants no trust.
+ */
+function overBalanceClaim(hypothesisId){
+  assert.match(hypothesisId,/^[a-f0-9]{64}$/);
+  return `generic-balance:over-balance-success:${hypothesisId}`;
+}
+
+function operationClaim(step,hypothesisId){
+  if(step==="OVER_BALANCE")return overBalanceClaim(hypothesisId);
+  assert.equal(step,"NO_ALLOWANCE_FROM","RETEST_BINDING_NOT_SUPPORTED");
+  return `generic-balance:no-allowance-success:${hypothesisId}`;
+}
+
+function verifyUnminedCall(call,step,witness){
+  const {utils}=require("../integrations/secure-evm-toolchain/node_modules/ethers");
+  const {owner,recipient,attacker}=witness.actors;
+  let args;
+  switch(step.id){
+    case "NO_ALLOWANCE_FROM":
+      assert.equal(call.from.toLowerCase(),attacker.toLowerCase());
+      assert(BigInt(step.before.attackerAllowance)<BigInt(POLICY.negative));
+      args=[owner,recipient,POLICY.negative];
+      break;
+    case "OVER_BALANCE":
+      assert(BigInt(step.before.ownerBalance)<BigInt(POLICY.over));
+      args=[recipient,POLICY.over];
+      break;
+    case "ZERO_RECIPIENT":
+      assert(BigInt(step.before.ownerBalance)>=BigInt(POLICY.negative));
+      args=[ZERO,POLICY.negative];
+      break;
+    default: throw Error("UNREVIEWED_UNMINED_CONTROL");
+  }
+  const abi=new utils.Interface([`function ${step.signature}`]);
+  assert.equal(lower(call.data),lower(abi.encodeFunctionData(step.signature,args)),
+    "UNMINED_CALLDATA_DIFFERS_FROM_PLAN");
+  assert.equal(call.gasLimit,POLICY.maxGasPerTransaction,"UNMINED_GAS_LIMIT_DIFFERS_FROM_POLICY");
+}
+
+function observationVerifier(archivedDir, freshDir, trustedFinishSha256, binding){
+  const read=name=>fs.readFileSync(path.join(archivedDir,"generic-balance-"+name+".json"));
+  const finishBytes=read("acquisition-finish");
+  assert.match(trustedFinishSha256,/^[a-f0-9]{64}$/);
+  assert.equal(sha256(finishBytes),trustedFinishSha256,"UNTRUSTED_ACQUISITION_FINISH");
+  const finish=JSON.parse(finishBytes);
+  const startBytes=read("acquisition-start"),witnessBytes=read("witness");
+  assert.equal(sha256(startBytes),finish.startSha256,"ACQUISITION_START_CHANGED");
+  assert.equal(sha256(witnessBytes),finish.witnessSha256,"ACQUISITION_WITNESS_CHANGED");
+  const start=JSON.parse(startBytes), witness=JSON.parse(witnessBytes);
+  const plan=JSON.parse(read("plan"));
+  assert.deepEqual(plan,JSON.parse(fs.readFileSync(path.join(freshDir,"generic-balance-plan.json"))));
+  independentlyReview(plan,witness);
+  assert.equal(start.schemaVersion,"OECL_GENERIC_BALANCE_ACQUISITION_V1");
+  assert.match(start.acquisition,/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+  assert.equal(start.chainId,witness.chainId);
+  assert.equal(start.through,witness.through);
+  if(witness.through!==undefined)assert.equal(witness.through,binding.step,"WRONG_EXECUTED_CONTROL");
+  assert.equal(start.planSha256,plan.planSha256);
+  assert.match(finish.genesis,/^0x[a-f0-9]{64}$/i);
+  const calls=new Map();
+  for(const call of finish.calls){
+    const key=JSON.stringify([call.participant,call.step]);
+    assert(!calls.has(key),"DUPLICATE_CALL_POSITION");
+    calls.set(key,call);
+  }
+  for(const participant of witness.participants){
+    let precedingReceipt=witness.deployments.find(d=>d.id===participant.id).receipt;
+    for(const step of participant.cases){
+      if(step.transactionMined){
+        precedingReceipt=step.receipt;
+        continue;
+      }
+      const call=calls.get(JSON.stringify([participant.id,step.id]));
+      assert(call,"MISSING_CALL_CONTEXT");
+      assert.equal(lower(call.to),lower(participant.contractAddress));
+      assert.equal(lower(call.from),lower(witness.actors[step.caller.toLowerCase()]));
+      assert.match(call.blockHash,/^0x[a-f0-9]{64}$/i);
+      assert.equal(call.blockNumber,precedingReceipt.blockNumber);
+      assert.equal(lower(call.blockHash),lower(precedingReceipt.blockHash));
+      assert.match(call.data,/^0x[0-9a-f]{8,}$/i);
+      assert.equal(call.result,step.simulation);
+      if(call.result==="ETH_CALL_REVERT"){
+        assert.equal(call.revertCode,"CALL_EXCEPTION");
+        assert.equal(call.returnValue,undefined);
+      }else{
+        assert.equal(call.revertCode,undefined);
+        assert.equal(call.returnValue,call.result==="ETH_CALL_RETURN_TRUE");
+      }
+      verifyUnminedCall(call,step,witness);
+    }
+  }
+  assert.equal(calls.size,witness.unminedNegativeCount);
+  const participant=witness.participants.find(p=>p.id===binding.participant);
+  const step=participant?.cases.find(s=>s.id===binding.step);
+  assert(step,"UNKNOWN_OBSERVATION_POSITION");
+  const scope=JSON.stringify([
+    "GENERIC_BALANCE_LOCAL_FIXTURE_V1",plan.planSha256,binding.participant,binding.step
+  ]);
+  assert.equal(binding.scope,scope,"WRONG_OBSERVATION_SCOPE");
+  const selected=plan.selected.find(p=>p.id===binding.participant);
+  const expectedClaim=binding.claim.startsWith("generic-balance:")
+    ? operationClaim(binding.step,selected.hypothesisId) : selected.hypothesisId;
+  assert.equal(binding.claim,expectedClaim,"WRONG_OBSERVATION_CLAIM");
+  const claim=binding.claim;
+  const position=JSON.stringify([binding.participant,binding.step,step.transactionMined?"receipt":"eth_call"]);
+  return match=>match.knowledgeId===claim&&
+    match.targetEvidenceIds?.length===1&&match.targetEvidenceIds[0]===scope
+    ? {acquisition:start.acquisition,position,scope}
+    : null;
+}
+
 if(require.main===module){
   const [archived,fresh]=process.argv.slice(2);
   assert(archived&&fresh,"USAGE: <archived-dir> <fresh-dir>");
   const result=reviewFiles(path.resolve(archived),path.resolve(fresh));
   console.log("OECL_GENERIC_BALANCE_INDEPENDENT_REVIEW_PASS",JSON.stringify(result));
 }
-module.exports={independentlyReview,reviewFiles};
+module.exports={independentlyReview,reviewFiles,observationVerifier,overBalanceClaim,operationClaim};

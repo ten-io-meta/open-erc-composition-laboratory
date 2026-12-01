@@ -44,11 +44,7 @@ export class KnowledgeBuilder {
                             ? "VALIDATED"
                             : confirmed > 0
                                 ? "SUPPORTED"
-                                : partial > 0
-                                    ? "EMERGING"
-                                    : unsupported > 0
-                                        ? "REJECTED"
-                                        : "EMERGING";
+                                : "EMERGING";
 
                 return {
                     entryId: `KNOW-${String(index + 1).padStart(5, "0")}`,

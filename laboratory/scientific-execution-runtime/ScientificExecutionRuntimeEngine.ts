@@ -1,3 +1,5 @@
+import { buildObservationCode, observationClaim } from "./PinnedObservationBuild.js";
+import { localHardhatRpc, superviseHardhatCommand } from "./SharedHardhatObservation.js";
 import {
     cloneScientificCompositionExecutionRequirement
 } from "../scientific-composition-experiment/ScientificCompositionExecutionRequirement.js";
@@ -132,6 +134,17 @@ function truncateCapturedOutput(
 }
 export class ScientificExecutionRuntimeEngine {
 
+    executePreregistered<T>(
+        request: { targetId: string; scope: string },
+        plan: { targetId: string; scope: string },
+        execute: () => T
+    ): T {
+        if (request.targetId !== plan.targetId || request.scope !== plan.scope) {
+            throw new Error("RETEST_SCOPE_MISMATCH");
+        }
+        return execute();
+    }
+
     async build(
         campaignId: string,
         executionPlans:
@@ -189,7 +202,7 @@ export class ScientificExecutionRuntimeEngine {
     );
 
 const cacheKey =
-    specification &&
+    !runtimeOptions.supervisedHardhat && specification &&
     specification.resolutionStatus === "EXECUTABLE" &&
     specification.repository &&
     specification.workingDirectory &&
@@ -514,22 +527,11 @@ if (
                 );
 
             case "TEST_EXECUTION":
-
-                return await this.executeTestExecution(
-                    index,
-                    plan,
-                    step,
-                    specification
-                );
-
             case "INVARIANT_VALIDATION":
-
-    return await this.executeTestExecution(
-        index,
-        plan,
-        step,
-        specification
-    );
+                return await this.executeTestExecution(
+                    index, plan, step, specification, runtimeOptions.supervisedHardhat,
+                    runtimeOptions.exactCounterevidenceBound
+                );
             case "MANUAL_REVIEW":
 
                 return this.unsupportedExecution(
@@ -1802,8 +1804,62 @@ if (
         step:
             ScientificExecutionStep,
         specification?:
-            ScientificExecutionSpecification
+            ScientificExecutionSpecification,
+        supervised?: ScientificExecutionRuntimeOptions["supervisedHardhat"],
+        exactCounterevidenceBound = false
     ): Promise<ScientificRuntimeExecution> {
+
+        if (specification?.command === "supervised local transaction") {
+            if (!(supervised?.checkout && step.stepType === "TEST_EXECUTION" &&
+                plan.experimentId === "preregistered:" + supervised.targetId &&
+                specification.selectedExecutableTarget?.framework === "HARDHAT" &&
+                specification.resolutionStatus === "EXECUTABLE" && supervised.targetId === plan.targetId &&
+                supervised.repository === specification.repository &&
+                supervised.filePath === specification.selectedExecutableTarget?.filePath &&
+                supervised.selector === specification.selectedExecutableTarget?.selector &&
+                plan.targetEvidenceIds.includes(supervised.plan.scope) &&
+                plan.scientificCriteria?.relation === supervised.plan.claim &&
+                supervised.plan.claim === observationClaim(supervised.plan))) {
+                return this.unsupportedExecution(index, plan, step, "Supervised procedure binding required.");
+            }
+            const startedAt = new Date().toISOString();
+            const base = this.unsupportedExecution(index, plan, step, "Supervised acquisition unavailable.");
+            try {
+                const compiled = await buildObservationCode(supervised.checkout, supervised.plan.revision, supervised.build);
+                const transactionSelector = supervised.plan.transactionData.slice(2, 10);
+                if (supervised.filePath !== supervised.build.entry ||
+                    compiled.runtimeSha256 !== supervised.plan.codeSha256 ||
+                    !Object.entries(compiled.methods).some(([signature, selector]) =>
+                        selector === transactionSelector && (signature === supervised.selector ||
+                            signature.split("(")[0] === supervised.selector)) ||
+                    !Object.values(compiled.methods).includes(supervised.plan.measurementData.slice(2, 10))) {
+                    throw new Error("OECL_SUPERVISED_DEPLOYED_CODE_BINDING");
+                }
+                const rpc = localHardhatRpc(8545);
+                const { result: _result, ...supervisedObservation } = await superviseHardhatCommand(
+                    rpc, supervised.plan, supervised.trustedPlanSha256,
+                    () => rpc("eth_sendTransaction", [{
+                        from: supervised.plan.from, to: supervised.plan.contract, data: supervised.plan.transactionData
+                    }])
+                );
+                const polarity = supervisedObservation.verdict === "SUPPORT" ? "SUPPORT"
+                    : supervisedObservation.verdict === "PREDICTION_MISMATCH" && exactCounterevidenceBound
+                        ? "CHALLENGE" : "NEUTRAL";
+                return {
+                    ...base, status: "SUCCESS", runtime: "OECL_SUPERVISED_HARDHAT",
+                    repository: specification.repository, selectedExecutableTarget: specification.selectedExecutableTarget,
+                    startedAt, finishedAt: new Date().toISOString(), supervisedObservation, errors: [],
+                    evidence: [`SCIENTIFIC_POLARITY:${polarity}`],
+                    explanation: "Local supervised measurement checked against the preregistered prediction."
+                };
+            } catch {
+                return {
+                    ...base, status: "INCONCLUSIVE", runtime: "OECL_SUPERVISED_HARDHAT",
+                    repository: specification.repository, selectedExecutableTarget: specification.selectedExecutableTarget,
+                    startedAt, finishedAt: new Date().toISOString(), errors: ["OECL_SUPERVISED_ACQUISITION_UNVERIFIED"]
+                };
+            }
+        }
 
         const now =
             new Date().toISOString();
@@ -2211,22 +2267,46 @@ const toolchainAvailable =
             const startedAt =
                 new Date().toISOString();
 
-            const result =
-    await execAsync(
-        executionCommand,
-        {
-            cwd:
-                specification
-                    .workingDirectory,
-
-            timeout:
-    externalExecutionTimeoutMs(),
-
-            maxBuffer:
-                10 * 1024 * 1024
-        }
-    );
-    
+            const supervise = supervised && !supervised.checkout && supervised.targetId === plan.targetId &&
+                supervised.repository === specification.repository &&
+                supervised.filePath === specification.selectedExecutableTarget?.filePath &&
+                supervised.selector === specification.selectedExecutableTarget?.selector;
+            const execute = () => execAsync(executionCommand, {
+                cwd: specification.workingDirectory!,
+                timeout: externalExecutionTimeoutMs(),
+                maxBuffer: 10 * 1024 * 1024,
+                env: supervise ? { ...process.env, HARDHAT_NETWORK: "localhost" } : process.env
+            });
+            let supervisedObservation: ScientificRuntimeExecution["supervisedObservation"];
+            let result;
+            if (supervise) {
+                if (specification.selectedExecutableTarget?.framework !== "HARDHAT" ||
+                    !plan.targetEvidenceIds.includes(supervised.plan.scope) ||
+                    plan.scientificCriteria?.relation !== supervised.plan.claim ||
+                    supervised.plan.claim !== observationClaim(supervised.plan)) {
+                    throw new Error("OECL_SUPERVISED_TASK_SCOPE");
+                }
+                const cwd = specification.workingDirectory;
+                const revision = await execAsync("git rev-parse HEAD", { cwd });
+                const status = await execAsync("git status --porcelain --untracked-files=normal", { cwd });
+                if (revision.stdout.trim() !== supervised.plan.revision || status.stdout.trim() !== "") {
+                    throw new Error("OECL_SUPERVISED_SOURCE_REVISION");
+                }
+                const compiled = await buildObservationCode(cwd, supervised.plan.revision, supervised.build);
+                if (compiled.runtimeSha256 !== supervised.plan.codeSha256 ||
+                    !Object.values(compiled.methods).includes(supervised.plan.transactionData.slice(2, 10)) ||
+                    !Object.values(compiled.methods).includes(supervised.plan.measurementData.slice(2, 10))) {
+                    throw new Error("OECL_SUPERVISED_DEPLOYED_CODE_BINDING");
+                }
+                const checked = await superviseHardhatCommand(
+                    localHardhatRpc(8545), supervised.plan, supervised.trustedPlanSha256, execute
+                );
+                result = checked.result;
+                const { result: _processOutput, ...observation } = checked;
+                supervisedObservation = observation;
+            } else {
+                result = await execute();
+            }
 
             const stdout =
                 String(
@@ -2448,13 +2528,16 @@ const toolchainAvailable =
                 finishedAt:
                     new Date().toISOString(),
 
+                ...(supervisedObservation ? { supervisedObservation } : {}),
                 evidence: [
                     `REPOSITORY:${specification.repository}`,
                     `WORKING_DIRECTORY:${specification.workingDirectory}`,
                     `COMMAND:${executionCommand}`,
                     `SUPPORT_CONDITION:${specification.supportCondition ?? ""}`,
 `CHALLENGE_CONDITION:${specification.challengeCondition ?? ""}`,
-`SCIENTIFIC_POLARITY:${specification.scientificPolarity}`,
+                    `SCIENTIFIC_POLARITY:${supervisedObservation
+                        ? supervisedObservation.verdict === "SUPPORT" ? "SUPPORT" : "NEUTRAL"
+                        : specification.scientificPolarity}`,
                     `STDOUT:${truncateCapturedOutput(
     stdout
 )}`,

@@ -31,6 +31,40 @@ import type {
 
 export class AutonomousExperimentDesignEngine {
 
+    selectDiscriminatingControl(input: {
+        observation: { expected: string; observed: string; verified: boolean };
+        explanations: readonly { id: string; predictions: Readonly<Record<string, string>> }[];
+        executableControls: readonly string[];
+    }) {
+        const { observation, explanations, executableControls } = input;
+        if (!observation.verified || observation.expected === observation.observed) {
+            return { status: "INCONCLUSIVE", reason: "NO_VERIFIED_DISCREPANCY" } as const;
+        }
+        if (explanations.length !== 2 || explanations[0].id === explanations[1].id) {
+            return { status: "INCONCLUSIVE", reason: "TWO_DISTINCT_EXPLANATIONS_REQUIRED" } as const;
+        }
+        for (const control of executableControls) {
+            const [left, right] = explanations.map(explanation => explanation.predictions[control]);
+            if (left && right && left !== right) {
+                return { status: "SELECTED", control, predictions: [left, right] } as const;
+            }
+        }
+        return { status: "INCONCLUSIVE", reason: "NO_EXECUTABLE_CONTROL_WITH_DIFFERENT_PREDICTIONS" } as const;
+    }
+
+    reviewDiscriminatingResult(
+        predictions: readonly [string, string],
+        observation: { verified: boolean; inScope: boolean; outcome?: string }
+    ) {
+        if (!observation.verified || !observation.inScope || !observation.outcome) {
+            return { status: "INCONCLUSIVE", reason: "INSUFFICIENT_COMPARABLE_EVIDENCE" } as const;
+        }
+        const supported = predictions.map(prediction => prediction === observation.outcome);
+        if (!supported[0] && !supported[1]) return { status: "BOTH_PREDICTIONS_CHALLENGED" } as const;
+        if (supported[0] && supported[1]) return { status: "INCONCLUSIVE", reason: "IDENTICAL_PREDICTIONS" } as const;
+        return { status: "PREDICTION_CONTRAST", supportedIndex: supported[0] ? 0 : 1 } as const;
+    }
+
     build(
     validations: ScientificValidationResult,
     gaps: KnowledgeGapResult,

@@ -68,6 +68,9 @@ export interface ScientificKnowledgeEvolution {
 
         newlyAssimilated: number;
 
+        /** Candidates requiring provenance or interpretation review. */
+        observationReviewEvidenceIds?: string[];
+
         supportingEvidenceIds: string[];
 
         contradictoryEvidenceIds: string[];

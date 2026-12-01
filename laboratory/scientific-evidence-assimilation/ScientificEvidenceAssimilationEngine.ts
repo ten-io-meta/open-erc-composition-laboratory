@@ -22,12 +22,24 @@ import type {
     ScientificEvidenceAssimilationResult
 } from "./ScientificEvidenceAssimilationResult.js";
 
+/**
+ * Trusted in-process adapter. Resolve the matched observation against acquisition
+ * evidence and check its binding to the claim and scope before returning an anchor.
+ * Values must be canonical and independent of packaging and operational aliases.
+ */
+export type ScientificObservationVerifier = (
+    match: Readonly<ScientificKnowledgeEvidenceMatch>
+) => { acquisition: string; position: string; scope: string } | null;
+
+const observationIdentityPrefix = "oecl-observation-v1:";
+
 export class ScientificEvidenceAssimilationEngine {
 
     build(
         campaignId: string,
         evolution: ScientificKnowledgeEvolutionResult,
-        matches: ScientificKnowledgeEvidenceMatchResult
+        matches: ScientificKnowledgeEvidenceMatchResult,
+        verifyObservation?: ScientificObservationVerifier
     ): ScientificEvidenceAssimilationResult {
 
         try {
@@ -125,20 +137,37 @@ let contradictionCount =
     ].join(":");
 
 
-const alreadyRegistered =
-    supportingEvidenceIds.has(
-        match.evidenceId
-    ) ||
-    contradictoryEvidenceIds.has(
-        match.evidenceId
-    ) ||
-    supportingEvidenceIdentities.has(
-        evidenceIdentity
-    ) ||
-    contradictoryEvidenceIdentities.has(
-        evidenceIdentity
+const anchor = verifyObservation?.(match);
+const validAnchor = anchor !== null && anchor !== undefined &&
+    [anchor.acquisition, anchor.position, anchor.scope].every(
+        part => typeof part === "string" && part.trim() === part && part.length > 0
     );
+const observationIdentity = validAnchor
+    ? observationIdentityPrefix + JSON.stringify([anchor.acquisition, anchor.position])
+    : undefined;
+const unresolved = !validAnchor;
+const registrationIdentity = validAnchor
+    ? observationIdentityPrefix + JSON.stringify([anchor.acquisition, anchor.position, anchor.scope])
+    : evidenceIdentity;
+const reinterpretation = Boolean(validAnchor && (
+    (match.feedbackAction === "CHALLENGE" && supportingEvidenceIdentities.has(registrationIdentity)) ||
+    (match.feedbackAction === "STRENGTHEN" && contradictoryEvidenceIdentities.has(registrationIdentity))
+));
+const observationDiagnostics = {
+    observationIdentityStatus: observationIdentity === undefined
+        ? "UNRESOLVED" as const
+        : "VERIFIED" as const,
+    observationIdentity,
+    reinterpretation
+};
 
+const knownAdministrativeId = supportingEvidenceIds.has(match.evidenceId) ||
+    contradictoryEvidenceIds.has(match.evidenceId);
+const knownRegistration = supportingEvidenceIdentities.has(registrationIdentity) ||
+    contradictoryEvidenceIdentities.has(registrationIdentity);
+const administrativeCollision = validAnchor && knownAdministrativeId && !knownRegistration;
+const alreadyRegistered = knownRegistration || knownAdministrativeId;
+const heldForIdentity = administrativeCollision || (unresolved && !alreadyRegistered);
 
 const previouslyObservedRepositories =
     new Set(
@@ -150,7 +179,7 @@ const previouslyObservedRepositories =
 
 
 const replicationClassification =
-    match.feedbackAction === "HOLD"
+    (match.feedbackAction === "HOLD" || heldForIdentity)
         ? "NOT_APPLICABLE" as const
         : alreadyRegistered
             ? "DUPLICATE" as const
@@ -164,8 +193,7 @@ const replicationClassification =
 
 
 if (
-    match.feedbackAction ===
-    "HOLD"
+    match.feedbackAction === "HOLD" || heldForIdentity
 ) {
 
     assimilations.push({
@@ -175,6 +203,7 @@ if (
         knowledgeId:
             state.knowledgeId,
 
+        ...observationDiagnostics,
         evidenceIdentity,
 
         evidenceId:
@@ -194,8 +223,11 @@ if (
         explanation:
             `Evidence ${match.evidenceId} was matched to ` +
             `scientific knowledge ${state.knowledgeId}, but ` +
-            `the feedback action is HOLD. No scientific ` +
-            `knowledge state was modified.`
+            (administrativeCollision
+                ? "the evidence ID is already registered without a binding to this verified observation and scope."
+                : unresolved
+                    ? "its observation identity could not be verified."
+                    : "the feedback action is HOLD.")
 
     });
 
@@ -212,6 +244,7 @@ if (
                                         knowledgeId:
                                             state.knowledgeId,
 
+                                        ...observationDiagnostics,
                                         evidenceIdentity,
 
                                                                                 evidenceId:
@@ -229,9 +262,10 @@ replicationClassification,
                                             false,
 
                                         explanation:
-                                            `Evidence ${match.evidenceId} was not assimilated ` +
-                                            `because it was already registered in scientific ` +
-                                            `knowledge ${state.knowledgeId}.`
+                                            reinterpretation
+                                                ? "Alternate interpretation of an existing observation. No new primary evidence was counted."
+                                                : `Evidence ${match.evidenceId} was not assimilated ` +
+                                                    `because it was already registered in scientific knowledge ${state.knowledgeId}.`
 
                                     });
 
@@ -248,7 +282,7 @@ replicationClassification,
                                         match.evidenceId
                                     );
                                     supportingEvidenceIdentities.add(
-    evidenceIdentity
+    registrationIdentity
 );
 
 if (match.repository) {
@@ -266,6 +300,7 @@ supportingEvidenceAdded++;
                                         knowledgeId:
                                             state.knowledgeId,
 
+                                        ...observationDiagnostics,
                                         evidenceIdentity,
 
                                                                                 evidenceId:
@@ -299,7 +334,7 @@ replicationClassification,
                                 );
 
                                 contradictoryEvidenceIdentities.add(
-    evidenceIdentity
+    registrationIdentity
 );
 
 if (match.repository) {
@@ -319,6 +354,7 @@ contradictionCount++;
                                     knowledgeId:
                                         state.knowledgeId,
 
+                                    ...observationDiagnostics,
                                     evidenceIdentity,
 
                                     evidenceId:

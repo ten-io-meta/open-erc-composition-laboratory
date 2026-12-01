@@ -40,7 +40,8 @@ export class ScientificReferentialIntegrityEngine {
         conclusions:
             ResearchConclusionResult,
         patterns:
-            CrossSourcePatternResult
+            CrossSourcePatternResult,
+        preregistered?: { knowledgeId: string; statement: string }
     ): ScientificReferentialIntegrityResult {
 
         try {
@@ -111,6 +112,13 @@ const originUsage =
                 const explanations:
                     string[] = [];
 
+                const explicit = preregistered?.knowledgeId === state.knowledgeId &&
+                    state.originTargetId === "PREREGISTERED:" + state.knowledgeId &&
+                    state.sourceConclusionId === state.knowledgeId &&
+                    state.sourcePatternId === state.knowledgeId &&
+                    state.statement === preregistered.statement &&
+                    state.sourcePatternRelation === preregistered.statement;
+
                 const conclusion =
                     conclusionById.get(
                         state.sourceConclusionId
@@ -126,7 +134,7 @@ const originUsage =
                  * The referenced conclusion must exist.
                  */
 
-                if (!conclusion) {
+                if (!conclusion && !explicit) {
 
                     issues.push(
                         "BROKEN_CONCLUSION_REFERENCE"
@@ -143,7 +151,7 @@ const originUsage =
                  * The referenced cross-source pattern must exist.
                  */
 
-                if (!pattern) {
+                if (!pattern && !explicit) {
 
                     issues.push(
                         "BROKEN_PATTERN_REFERENCE"
@@ -246,7 +254,7 @@ const originUsage =
                     `CONCLUSION:${state.sourceConclusionId}`;
 
                 if (
-                    state.originTargetId !==
+                    !explicit && state.originTargetId !==
                     expectedOriginTargetId
                 ) {
 

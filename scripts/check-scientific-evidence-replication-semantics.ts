@@ -318,11 +318,19 @@ const matches =
     } as ScientificKnowledgeEvidenceMatchResult;
 
 
+// These anchors represent the independent observations supplied by the
+// controlled fixture. The historical duplicate has no new acquisition.
+const observationAnchors = new Map([
+    [sameRepositoryReplication, { acquisition: "same-source-fixture", position: "assertion:0", scope: "replication" }],
+    [crossRepositoryEvidence, { acquisition: "cross-source-fixture", position: "assertion:0", scope: "replication" }],
+    [unknownRepositoryEvidence, { acquisition: "unknown-source-fixture", position: "assertion:0", scope: "replication" }]
+]);
 const result =
     new ScientificEvidenceAssimilationEngine().build(
         campaignId,
         evolution,
-        matches
+        matches,
+        match => observationAnchors.get(match) ?? null
     );
 
 
@@ -692,7 +700,10 @@ const firstRepositoryResult =
     new ScientificEvidenceAssimilationEngine().build(
         campaignId,
         firstRepositoryEvolution,
-        firstRepositoryMatches
+        firstRepositoryMatches,
+        match => match === firstRepositoryMatch
+            ? { acquisition: "first-source-fixture", position: "assertion:0", scope: "replication" }
+            : null
     );
 
 

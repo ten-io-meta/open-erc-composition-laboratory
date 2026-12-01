@@ -1557,7 +1557,12 @@ const evidenceAssimilation =
     evidenceAssimilationEngine.build(
         campaignId,
         controlledKnowledgeEvolution,
-        knowledgeEvidenceMatches
+        knowledgeEvidenceMatches,
+        // Trusted synthetic fixture for this test only. The production pipeline
+        // still requires a verifier bound to a real acquisition.
+        match => match === knowledgeEvidenceMatch
+            ? { acquisition: "controlled-challenge-fixture", position: "assertion:0", scope: "controlled-negative-case" }
+            : null
     );
 
 

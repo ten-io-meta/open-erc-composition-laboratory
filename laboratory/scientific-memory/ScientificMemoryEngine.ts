@@ -23,14 +23,15 @@ export class ScientificMemoryEngine {
     async build(
         campaignId: string,
         evolution:
-            ScientificKnowledgeEvolutionResult
+            ScientificKnowledgeEvolutionResult,
+        previousMemory?: ScientificMemory | null
     ): Promise<ScientificMemoryResult> {
 
         const observedAt =
             new Date().toISOString();
 
         const previous =
-            await this.loadPrevious();
+            previousMemory === undefined ? await this.loadPrevious() : previousMemory;
 
         const map =
             new Map<

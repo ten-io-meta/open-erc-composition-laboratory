@@ -6,4 +6,6 @@ export interface ExportDefinition {
 
     data: unknown;
 
+    audience?: "PRIVATE" | "PUBLIC_SCIENTIFIC";
+
 }

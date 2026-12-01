@@ -1,3 +1,4 @@
+import type { SupervisedCapture, ObservationPlan } from "./SupervisedObservation.js";
 import type {
     ScientificExecutableTargetIdentity
 } from "../scientific-execution-target-resolution/ScientificExecutableTargetIdentity.js";
@@ -50,6 +51,12 @@ export interface ScientificCompositionRecipeSelectionSnapshot {
 export interface ScientificRuntimeExecution {
 
     runtimeExecutionId: string;
+    supervisedObservation?: {
+        acquisitionId: string;
+        plan: ObservationPlan;
+        capture: SupervisedCapture;
+        verdict: "SUPPORT" | "PREDICTION_MISMATCH" | "INCONCLUSIVE";
+    };
 
     executionPlanId: string;
 

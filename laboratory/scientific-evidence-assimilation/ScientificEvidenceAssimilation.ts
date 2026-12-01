@@ -15,6 +15,11 @@ export interface ScientificEvidenceAssimilation {
 
     assimilationId: string;
 
+    /** Absent in historical records. UNRESOLVED carries no authentication. */
+    observationIdentityStatus?: "VERIFIED" | "UNRESOLVED";
+    observationIdentity?: string;
+    reinterpretation?: boolean;
+
     knowledgeId: string;
 
     evidenceId: string;

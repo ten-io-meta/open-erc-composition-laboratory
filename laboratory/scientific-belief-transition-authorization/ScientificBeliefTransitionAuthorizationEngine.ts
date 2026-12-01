@@ -180,7 +180,7 @@ export class ScientificBeliefTransitionAuthorizationEngine {
             ScientificBeliefTransitionDirection;
 
         let requiresFurtherExperiment =
-            false;
+            revision.requiresFurtherExperiment;
 
         const rationale: string[] = [];
 
