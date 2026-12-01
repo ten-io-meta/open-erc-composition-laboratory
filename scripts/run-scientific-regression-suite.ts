@@ -82,6 +82,9 @@ const integrationRoutedChecks = new Set([
     // Requires independently generated ERC-8060 x ERC20Burnable AST/EVM evidence.
     // Executed with six pinned inputs in oecl-independent-burnable-evm.yml.
     "check-independent-burnable-native-properties.ts",
+    // Requires the pinned checkouts, modern toolchain and evidence destination
+    // provided by oecl-modern-independent-burnable-native.yml.
+    "check-pinned-modern-native-joint-parity.ts",
     // Requires same-run pinned source/EVM artifacts; runs in the independent
     // source-worker workflow with explicit artifact path and cannot run here.
     "check-ast-generated-scientist-evm-replay.ts",
@@ -624,14 +627,19 @@ async function main() {
 
         };
 
-    await writeFile(
-        "./scientific-regression-suite-results.json",
-        JSON.stringify(
-            result,
-            null,
-            4
-        )
-    );
+    const runReport = process.env.OECL_REGRESSION_REPORT;
+    const reportPath = runReport ?? "./scientific-regression-suite-results.json";
+    const execution = runReport ? {
+        revision: process.env.GITHUB_SHA,
+        runId: process.env.GITHUB_RUN_ID,
+        attempt: process.env.GITHUB_RUN_ATTEMPT
+    } : undefined;
+    if (execution && Object.values(execution).some(value => !value)) {
+        throw new Error("REGRESSION_REPORT_EXECUTION_IDENTITY_REQUIRED");
+    }
+    await writeFile(reportPath, JSON.stringify({ ...result, execution }, null, 4), {
+        flag: runReport ? "wx" : "w"
+    });
 
     console.log("");
     console.log("====================================");
@@ -675,7 +683,7 @@ async function main() {
     console.log("");
 
     console.log(
-        "Result: ./scientific-regression-suite-results.json"
+        `Result: ${reportPath}`
     );
 
     // Keep full-suite validity false while credentials/integration remain unrun.
