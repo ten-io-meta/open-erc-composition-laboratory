@@ -157,3 +157,23 @@ ERC-20 minting separately from production ERC-20 implementations.
 
 **All PRs remain drafts until the user deliberately approves their
 merge. No auto-merge, comments or production execution.**
+
+
+## Consolidation with #59: audited replay environment
+
+The original research and quality history remains fixed. On the combined
+candidate, 71 of the 72 original research/quality paths are byte-identical;
+the sole exception is the reproduction quality bridge workflow, which
+retains both original scientific checkouts, participant revisions, proposal,
+execution policies, independent jobs, reviewers and negative controls.
+Each EVM job independently installs the separately pinned, audited #59
+secure toolchain from commit `f7d64eaa0da0f46cc6a916c46830cecdb1533771`.
+The workflow checks the manifest and lock Git blobs and actual package
+versions, preserves the moderate audit threshold and never installs or
+rewrites the historical scientific lock. Hardhat 2.29.2, ethers 5.8.0,
+solc 0.8.26, the ethers plugin and OpenZeppelin 4.9.6 are unchanged;
+ws, glob and minimatch use the already reviewed security updates.
+This is a new bounded reproduction with an explicitly identified toolchain,
+not a claim that the historical witness or all dependency bytes are unchanged.
+The exact candidate gate pins both the original and adapted workflow blobs.
+Actual execution and agreement remain required; no scientific verdict is promoted.

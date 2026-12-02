@@ -134,14 +134,24 @@ for(const {path} of approvedMainChanges){
  assert(!originalExpected.has(path),"UNREVIEWED_CROSS_STACK_OVERLAP:"+path);
  if(path!==sharedRoot) assert.equal(git("rev-parse","HEAD:"+path),git("rev-parse",CONSOLIDATED_MAIN+":"+path),"APPROVED_MAIN_BLOB_CHANGED:"+path);
 }
-const allowedAdaptations=new Set(["scripts/run-research-memory.ts","scripts/check-public-research-boundary.cjs",".github/workflows/oecl-public-private-research-boundary.yml","scripts/check-consolidated-evidence-stacks.cjs",".github/workflows/oecl-consolidated-scientific-integrity.yml","docs/RESEARCH_BOUNDARY_AUDIT.md"]);
+const allowedAdaptations=new Set(["docs/oecl-consolidated-scientific-stack.md","scripts/run-research-memory.ts","scripts/check-public-research-boundary.cjs",".github/workflows/oecl-public-private-research-boundary.yml","scripts/check-consolidated-evidence-stacks.cjs",".github/workflows/oecl-consolidated-scientific-integrity.yml","docs/RESEARCH_BOUNDARY_AUDIT.md"]);
 for(const path of Object.keys(extras)){
  if(!allowedAdaptations.has(path)) assert.equal(git("rev-parse","HEAD:"+path),git("rev-parse",ORIGINAL_51+":"+path),"ORIGINAL_51_METADATA_CHANGED:"+path);
 }
+// One explicitly reviewed infrastructure-only adaptation. Preserve the
+// original workflow in the parent and pin its replacement, not a wildcard exception.
+const bridgePath=".github/workflows/oecl-reproduction-quality-bridge.yml";
+const originalBridgeBlob="aeb765ad24b9d4d41aa3c18aab930f4228ed2b7f";
+const reviewedBridgeBlob="ab9315281f2a30932c8608f8fd2819cfc94632f8";
 function reviewOriginalBytes(origin,files){
  for(const filename of Object.keys(files)){
   const expectedBlob=git("rev-parse",origin+":"+filename);
   const actualBlob=git("rev-parse","HEAD:"+filename);
+  if(origin===QUALITY && filename===bridgePath){
+   assert.equal(expectedBlob,originalBridgeBlob,"HISTORIC_BRIDGE_CHANGED");
+   assert.equal(actualBlob,reviewedBridgeBlob,"REVIEWED_AUDITED_BRIDGE_CHANGED");
+   continue;
+  }
   assert.equal(actualBlob,expectedBlob,
    "REVIEWED_SCIENTIFIC_SOURCE_OR_QUALITY_CHANGED:"+filename);
  }
@@ -160,7 +170,9 @@ console.log("OECL_SCIENTIFIC_STACK_CONSOLIDATION_INTEGRITY_PASS",
  adaptedSharedRoot:sharedRoot,
  reviewedIntegrationPaths:expected.size,
  overlappingPaths:0,
- allResearchAndQualityBlobsByteIdentical:true,
+ originalResearchAndQualityBlobsUnchanged:71,
+ reviewedInfrastructureException:{path:bridgePath,originalBlob:originalBridgeBlob,reviewedBlob:reviewedBridgeBlob},
+ allResearchAndQualityBlobsByteIdentical:false,
  userMergeRequired:true,
  sourceOrEvmAuthorizedForPublicUse:false,
  independentEthereumConsensus:false,

@@ -7,6 +7,7 @@ on:
       - '.github/workflows/oecl-reproduction-quality-bridge.yml'
       - '.github/workflows/web-scientific-dossier.yml'
       - 'docs/oecl-reproduced-evm-quality-bridge.md'
+      - 'integrations/secure-evm-toolchain/**'
   workflow_dispatch:
 
 permissions:
@@ -38,18 +39,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install pinned Solidity compiler and Hardhat without package scripts
-        working-directory: science-source/integrations/secure-evm-toolchain
+      - uses: actions/checkout@v4
+        with:
+          repository: ten-io-meta/open-erc-composition-laboratory
+          ref: f7d64eaa0da0f46cc6a916c46830cecdb1533771
+          path: audited-tools
+          persist-credentials: false
+      - name: Install pinned audited toolchain separately from original scientific source
+        working-directory: audited-tools/integrations/secure-evm-toolchain
         run: |
+          test "$(git -C ../.. rev-parse HEAD)" = "f7d64eaa0da0f46cc6a916c46830cecdb1533771"
+          test "$(git -C ../.. rev-parse HEAD:integrations/secure-evm-toolchain/package.json)" = "cadd5435f82f30e9540b6cfc67991a696e61a4c0"
+          test "$(git -C ../.. rev-parse HEAD:integrations/secure-evm-toolchain/package-lock.json)" = "4b4a3c7be5e9a4e62a1e1adce775c221249caef3"
+          git diff --exit-code HEAD -- package.json package-lock.json
           npm ci --ignore-scripts --no-fund
           npm audit --audit-level=moderate
+          git diff --exit-code HEAD -- package.json package-lock.json
+          node -e 'const a=require("assert/strict");for(const [n,v] of Object.entries({hardhat:"2.29.2",ethers:"5.8.0",solc:"0.8.26","@nomiclabs/hardhat-ethers":"2.2.3","@openzeppelin/contracts":"4.9.6",ws:"8.23.0",glob:"14.0.6",minimatch:"11.0.8"}))a.equal(require("./node_modules/"+n+"/package.json").version,v,n)'
       - name: Recheck immutable source revisions, lockfile and 4 Solmate Git blobs
         run: |
           test "$(git -C science-source rev-parse HEAD)" = "c7fb535fba976488f3a0c24dba2b700b5938dbfd"
           test "$(git -C dependency-source rev-parse HEAD)" = "c7eed906835ab39fbc8439eb0493e5a5371b23a2"
           test "$(git -C solmate-source rev-parse HEAD)" = "89365b880c4f3c786bdd453d4b8e8fe410344a69"
           echo "73a70b40bad9d064a244d1a36986b78be9adedc85d2043a6431add0c428b41b1  dependency-source/package-lock.json" | sha256sum --check
-          ln -s ../science-source/integrations/secure-evm-toolchain/node_modules dependency-source/node_modules
+          ln -s ../audited-tools/integrations/secure-evm-toolchain/node_modules dependency-source/node_modules
           node science-source/scripts/check-solmate-pinned-source.cjs solmate-source
       - name: Generate a bounded scientific candidate but do not authorize execution
         run: |
@@ -98,16 +111,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install compiler and EVM independently from source lock
-        working-directory: science-source/integrations/secure-evm-toolchain
-        run: npm ci --ignore-scripts --no-fund
+      - uses: actions/checkout@v4
+        with:
+          repository: ten-io-meta/open-erc-composition-laboratory
+          ref: f7d64eaa0da0f46cc6a916c46830cecdb1533771
+          path: audited-tools
+          persist-credentials: false
+      - name: Independently install the same pinned audited toolchain
+        working-directory: audited-tools/integrations/secure-evm-toolchain
+        run: |
+          test "$(git -C ../.. rev-parse HEAD)" = "f7d64eaa0da0f46cc6a916c46830cecdb1533771"
+          test "$(git -C ../.. rev-parse HEAD:integrations/secure-evm-toolchain/package.json)" = "cadd5435f82f30e9540b6cfc67991a696e61a4c0"
+          test "$(git -C ../.. rev-parse HEAD:integrations/secure-evm-toolchain/package-lock.json)" = "4b4a3c7be5e9a4e62a1e1adce775c221249caef3"
+          git diff --exit-code HEAD -- package.json package-lock.json
+          npm ci --ignore-scripts --no-fund
+          npm audit --audit-level=moderate
+          git diff --exit-code HEAD -- package.json package-lock.json
+          node -e 'const a=require("assert/strict");for(const [n,v] of Object.entries({hardhat:"2.29.2",ethers:"5.8.0",solc:"0.8.26","@nomiclabs/hardhat-ethers":"2.2.3","@openzeppelin/contracts":"4.9.6",ws:"8.23.0",glob:"14.0.6",minimatch:"11.0.8"}))a.equal(require("./node_modules/"+n+"/package.json").version,v,n)'
       - name: Verify pinned source and code profiles again
         run: |
           test "$(git -C science-source rev-parse HEAD)" = "c7fb535fba976488f3a0c24dba2b700b5938dbfd"
           test "$(git -C dependency-source rev-parse HEAD)" = "c7eed906835ab39fbc8439eb0493e5a5371b23a2"
           test "$(git -C solmate-source rev-parse HEAD)" = "89365b880c4f3c786bdd453d4b8e8fe410344a69"
           echo "73a70b40bad9d064a244d1a36986b78be9adedc85d2043a6431add0c428b41b1  dependency-source/package-lock.json" | sha256sum --check
-          ln -s ../science-source/integrations/secure-evm-toolchain/node_modules dependency-source/node_modules
+          ln -s ../audited-tools/integrations/secure-evm-toolchain/node_modules dependency-source/node_modules
           node science-source/scripts/check-solmate-pinned-source.cjs solmate-source
       - name: Reprove independent runner cannot dispatch without its separate CI policy gate
         env:
