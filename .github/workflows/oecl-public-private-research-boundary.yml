@@ -1,0 +1,81 @@
+name: OECL Public-Private Research Boundary
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  prevent-private-data-publication:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Fail closed on private data or new tracked research-memory output
+        env:
+          OECL_PUBLIC_BOUNDARY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          node scripts/check-public-research-boundary.cjs
+          git diff --check "$OECL_PUBLIC_BOUNDARY_BASE" HEAD
+      - name: Install existing pinned TypeScript runner dependencies
+        run: npm ci --ignore-scripts --no-fund
+      - name: Reject unsafe private memory roots and files
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/oecl-private-negative.XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          reject() {
+            if OECL_PRIVATE_RESEARCH_ROOT="$1" ./node_modules/.bin/tsx scripts/run-research-memory.ts; then
+              echo "UNSAFE_PRIVATE_MEMORY_ROOT_ACCEPTED" >&2
+              exit 1
+            fi
+          }
+          reject ""
+          reject "relative-root"
+          reject "$GITHUB_WORKSPACE/research-memory-results"
+          reject "$GITHUB_WORKSPACE/.oecl-private"
+          mkdir -m 700 "$scratch/versioned" "$scratch/safe"
+          git init -q "$scratch/versioned"
+          reject "$scratch/versioned"
+          mkdir -m 755 "$scratch/wide"
+          reject "$scratch/wide"
+          ln -s "$scratch/safe" "$scratch/alias"
+          reject "$scratch/alias"
+          mkdir -m 700 "$scratch/safe/research-memory"
+          printf 'synthetic marker' > "$scratch/marker"
+          ln -s "$scratch/marker" "$scratch/safe/research-memory/OECL-V2-RESEARCH-MEMORY.json"
+          reject "$scratch/safe"
+          test "$(cat "$scratch/marker")" = 'synthetic marker'
+          test ! -e "$scratch/safe/research-memory/OECL-V2-RESEARCH-MEMORY-RESULT.json"
+          test -z "$(git status --porcelain -- research-memory-results research-knowledge-results knowledge-consolidation-results)"
+      - name: Run existing scientific memory engine with local-private output
+        shell: bash
+        run: |
+          set -euo pipefail
+          export OECL_PRIVATE_RESEARCH_ROOT=$(mktemp -d "$RUNNER_TEMP/oecl-private-research.XXXXXX")
+          trap 'rm -rf -- "$OECL_PRIVATE_RESEARCH_ROOT"' EXIT
+          ./node_modules/.bin/tsx scripts/run-research-memory.ts
+          test -s "$OECL_PRIVATE_RESEARCH_ROOT/research-memory/OECL-V2-RESEARCH-MEMORY.json"
+          test -s "$OECL_PRIVATE_RESEARCH_ROOT/research-memory/OECL-V2-RESEARCH-MEMORY-RESULT.json"
+          node -e 'const fs=require("fs");const p=process.env.OECL_PRIVATE_RESEARCH_ROOT+"/research-memory/OECL-V2-RESEARCH-MEMORY.json";const m=JSON.parse(fs.readFileSync(p));if(!Array.isArray(m.timelines)||!m.statistics||m.statistics.events===undefined)throw Error("PRIVATE_MEMORY_OUTPUT_NOT_SCIENTIFIC_RESULT")'
+          test -z "$(git status --porcelain -- research-memory-results research-knowledge-results knowledge-consolidation-results)"
+          cp "$OECL_PRIVATE_RESEARCH_ROOT/research-memory/OECL-V2-RESEARCH-MEMORY.json" "$OECL_PRIVATE_RESEARCH_ROOT/before.json"
+          ./node_modules/.bin/tsx scripts/run-research-memory.ts
+          node -e 'const fs=require("fs"),a=require("assert/strict"),r=process.env.OECL_PRIVATE_RESEARCH_ROOT;const before=JSON.parse(fs.readFileSync(r+"/before.json")),p=r+"/research-memory/OECL-V2-RESEARCH-MEMORY.json",after=JSON.parse(fs.readFileSync(p));a.deepEqual(after.timelines,before.timelines);a.equal(after.statistics.events,before.statistics.events);a.equal(fs.statSync(p).mode&0o077,0);a.equal(fs.statSync(r+"/research-memory/OECL-V2-RESEARCH-MEMORY-RESULT.json").mode&0o077,0)'
+          test ! -e .oecl-private/research-memory/OECL-V2-RESEARCH-MEMORY.json
+      - name: Ensure private memory never appeared in the Git tracked tree
+        env:
+          OECL_PUBLIC_BOUNDARY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          node scripts/check-public-research-boundary.cjs

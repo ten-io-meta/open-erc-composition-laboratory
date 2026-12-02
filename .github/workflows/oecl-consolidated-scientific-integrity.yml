@@ -1,0 +1,39 @@
+name: OECL Consolidated Scientific Stack Integrity
+
+on:
+  pull_request:
+    paths:
+      - 'web/**'
+      - 'scripts/**'
+      - 'laboratory/**'
+      - 'docs/oecl-*.md'
+      - '.github/workflows/**'
+
+permissions:
+  contents: read
+
+jobs:
+  exact-two-parent-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Reject whitespace conflicts or invalid Git conflict markers in submitted patch
+        run: git diff --check 2de920f3ceeb1ed2a5256f6123fb10841d5818cb HEAD
+      - name: Prove two independent scientific histories remain exact original source and quality blobs
+        env:
+          OECL_STACK_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git rev-parse --verify "$OECL_STACK_BASE^{commit}"
+          if git merge-base --is-ancestor 4c7cd9521a2e0e49754bbff9fc311aad8f181319 "$OECL_STACK_BASE"; then
+            echo "Original #51 history already integrated in base; exact release-candidate gate is historical."
+          else
+            node scripts/check-consolidated-evidence-stacks.cjs
+          fi

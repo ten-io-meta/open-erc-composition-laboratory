@@ -38,6 +38,11 @@ async function exportRoot(path: string, privateDirectory: boolean): Promise<stri
     return root;
 }
 
+/** Shared boundary for private research storage, including the legacy memory CLI. */
+export async function validatePrivateResearchRoot(path: string): Promise<string> {
+    return exportRoot(path, true);
+}
+
 function missing(error: NodeJS.ErrnoException): null {
     if (error.code === "ENOENT") return null;
     throw new Error("OECL_EXPORT_ROOT_INVALID");
@@ -53,7 +58,7 @@ export class ExportPipeline {
     private sealed = false;
     private running = false;
     static async prepare(policy: ExportPolicy): Promise<ExportPipeline> {
-        const privateRoot = await exportRoot(policy.privateRoot, true);
+        const privateRoot = await validatePrivateResearchRoot(policy.privateRoot);
         const publicationRoot = policy.publication && await exportRoot(policy.publication.root, false);
         if (publicationRoot) {
             for (const [parent, child] of [[privateRoot, publicationRoot], [publicationRoot, privateRoot]]) {
