@@ -8,6 +8,15 @@ jobs:
   scientific-regression:
     runs-on: ubuntu-latest
     steps:
+      - name: Prepare writable regression directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/oecl-regression.XXXXXX")
+          printf 'OECL_REGRESSION_DIR=%s\nnpm_config_cache=%s/npm\nXDG_CACHE_HOME=%s/cache\nXDG_CONFIG_HOME=%s/config\nXDG_DATA_HOME=%s/data\nTMPDIR=%s/tmp\nOECL_REGRESSION_REPORT=%s/report.json\n' \
+            "$scratch" "$scratch" "$scratch" "$scratch" "$scratch" "$scratch" "$scratch" >> "$GITHUB_ENV"
+          mkdir -p "$scratch"/{npm,cache,config,data,tmp}
+
       - name: Checkout
         uses: actions/checkout@v4
       - name: Checkout clean pinned external scientific baseline
@@ -41,10 +50,14 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.23.5'
+      - name: Verify npm version
+        run: test "$(npm --version)" = "10.9.9"
+
       - name: Install
         run: npm ci
       - name: Install secure isolated ERC-8060 developer toolchain
+        id: toolchain
         working-directory: integrations/secure-evm-toolchain
         run: |
           npm ci --ignore-scripts --no-fund
@@ -68,13 +81,123 @@ jobs:
           node -e 'const path=require("node:path");const fs=require("node:fs");const p="external/github/ten-io-meta/erc8060-reservable/node_modules/.bin/hardhat";if(!fs.existsSync(p))throw Error("AUDITED_RESERVABLE_RUNTIME_UNAVAILABLE"); console.log("AUDITED_RESERVABLE_RUNTIME_READY",fs.realpathSync(p))'
 
 
-      - name: Run complete existing scientific regression suite
-        run: npm run scientific:regression
+      - name: Verify and prepare pinned regression compilers
+        id: compilers
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::REGRESSION_COMPILER_PREPARATION_FAILED at line $LINENO"' ERR
+          test "$(git -C external/github/erc-8004/erc-8004-contracts rev-parse HEAD)" = b9e466c250744a7e06b13dff9d3c2844ed64f825
+          echo "35ba6661f3bdaed995fc7af14c405502290cf681b3fd062fe8738cfdf6db14ed  integrations/secure-evm-toolchain/node_modules/solc/soljson.js" | sha256sum --check
+          seed_solc() {
+            local generation=$1 platform=$2 file=$3 digest=$4
+            local dir="$XDG_CACHE_HOME/hardhat-nodejs/$generation/$platform"
+            local source="https://binaries.soliditylang.org/$platform"
+            mkdir -p "$dir"
+            if [[ ! -s "$dir/list.json" ]]; then
+              curl --fail --silent --show-error --location --retry 2 --max-time 60 "$source/list.json" -o "$dir/list.json"
+            fi
+            curl --fail --silent --show-error --location --retry 2 --max-time 60 "$source/$file" -o "$dir/$file"
+            printf '%s  %s\n' "$digest" "$dir/$file" | sha256sum --check
+            node -e 'const [list, file, digest] = process.argv.slice(1); const data = require(list); const builds = data.builds.filter(b => b.path === file); if (builds.length !== 1 || builds[0].sha256 !== "0x" + digest || data.releases[builds[0].version] !== file) throw new Error("Pinned compiler does not match the release index");' "$dir/list.json" "$file" "$digest"
+            if [[ "$platform" == linux-amd64 ]]; then chmod +x "$dir/$file"; fi
+          }
+          seed_solc compilers-v2 linux-amd64 solc-linux-amd64-v0.8.20+commit.a1b79de6 0479d44fdf9c501c25337fdc540419f1593b884a87b47f023da4f1c700fda782
+          seed_solc compilers-v2 wasm soljson-v0.8.20+commit.a1b79de6.js 5c509f760dc110a695c8b39bbc21e08c17dee431aa14d606f59e623d7c3cc657
+          for generation in compilers-v2 compilers-v3; do
+            seed_solc "$generation" linux-amd64 solc-linux-amd64-v0.8.24+commit.e11b9ed9 fb03a29a517452b9f12bcf459ef37d0a543765bb3bbc911e70a87d6a37c30d5f
+            seed_solc "$generation" wasm soljson-v0.8.24+commit.e11b9ed9.js 11b054b55273ec55f6ab3f445eb0eb2c83a23fed43d10079d34ac3eabe6ed8b1
+          done
 
-      - name: Upload complete scientific regression results even if checks fail
-        if: always()
+      - name: Run ordinary scientific regression suite
+        id: regression
+        run: |
+          unset OECL_BALANCE_CAMPAIGN OECL_BALANCE_DEPENDENCY OECL_BALANCE_PRIOR OECL_BALANCE_PRIOR_PIN
+          unset OECL_BALANCE_CHECK_OUTPUT OECL_BALANCE_EXPLANATION_ARCHIVE OECL_BALANCE_ALTERNATE_OUTPUT OECL_BALANCE_UNEXPECTED_OUTPUT
+          echo "GenericBalance disabled. Experimental checks remain reported with their fixture requirements."
+          exec node --import tsx scripts/run-scientific-regression-suite.ts
+
+      - name: Verify report provenance or record a blocked execution
+        id: report
+        if: always() && env.OECL_REGRESSION_REPORT != ''
+        env:
+          REGRESSION_OUTCOME: ${{ steps.regression.outcome }}
+          REGRESSION_JOB_STATUS: ${{ job.status }}
+          REGRESSION_TOOLCHAIN_OUTCOME: ${{ steps.toolchain.outcome }}
+          REGRESSION_COMPILER_OUTCOME: ${{ steps.compilers.outcome }}
+        run: |
+          node <<'JS'
+          const fs = require("node:fs");
+          const path = process.env.OECL_REGRESSION_REPORT;
+          const execution = {
+            revision: process.env.GITHUB_SHA,
+            runId: process.env.GITHUB_RUN_ID,
+            attempt: process.env.GITHUB_RUN_ATTEMPT
+          };
+          const outcome = process.env.REGRESSION_OUTCOME;
+          if (Object.values(execution).some(value => !value)) {
+            throw new Error("REGRESSION_REPORT_EXECUTION_IDENTITY_REQUIRED");
+          }
+          if (!fs.existsSync(path)) {
+            const status = outcome === "skipped" && process.env.REGRESSION_JOB_STATUS === "failure"
+              ? "PREPARATION_BLOCKED" : "REPORT_UNAVAILABLE";
+            const preparation = {
+              toolchain: process.env.REGRESSION_TOOLCHAIN_OUTCOME,
+              compilers: process.env.REGRESSION_COMPILER_OUTCOME
+            };
+            fs.writeFileSync(path, JSON.stringify({
+              execution, status, regressionOutcome: outcome, preparation, results: []
+            }, null, 2) + "\n", { flag: "wx" });
+            if (outcome === "success") process.exitCode = 1;
+          } else {
+            const report = JSON.parse(fs.readFileSync(path, "utf8"));
+            if ((outcome !== "success" && outcome !== "failure" && outcome !== "cancelled") ||
+                Object.entries(execution).some(([key, value]) => !value || report.execution?.[key] !== value) ||
+                report.suite !== "OECL_V2_SCIENTIFIC_REGRESSION") {
+              throw new Error("REGRESSION_REPORT_PROVENANCE_MISMATCH");
+            }
+            const { results, statistics, typescript } = report;
+            const lists = ["excluded", "empty", "integrationRouted", "credentialBlocked", "experimental", "notRun"];
+            if (!Array.isArray(results) || lists.some(key => !Array.isArray(report[key])) ||
+                !statistics || !typescript ||
+                results.some(result => !result || !Number.isInteger(result.exitCode) ||
+                  result.status !== (result.exitCode === 0 ? "PASS" : "FAIL"))) {
+              throw new Error("REGRESSION_REPORT_INVALID_RESULTS");
+            }
+            const passed = results.filter(result => result.status === "PASS").length;
+            const failed = results.length - passed;
+            const tsPassed = typescript.exitCode === 0;
+            const tsStatus = typescript.exitCode === null ? "NOT_RUN" : tsPassed ? "PASS" : "FAIL";
+            const interrupted = report.interruption === "SIGINT" || report.interruption === "SIGTERM";
+            const corePassed = !report.suiteError && !interrupted && !failed && tsPassed &&
+              !report.empty.length && !report.notRun.length;
+            const fullPassed = corePassed && !report.integrationRouted.length &&
+              !report.credentialBlocked.length && !report.experimental.length;
+            if (statistics.executed !== results.length || statistics.passed !== passed ||
+                statistics.failed !== failed || typescript.valid !== tsPassed ||
+                typescript.status !== tsStatus ||
+                (typescript.exitCode !== null && !Number.isInteger(typescript.exitCode)) ||
+                (report.interruption !== undefined && !interrupted) ||
+                report.coreValid !== corePassed || report.valid !== fullPassed ||
+                (outcome === "cancelled" ? !interrupted : (outcome === "success") !== corePassed)) {
+              throw new Error("REGRESSION_REPORT_OUTCOME_MISMATCH");
+            }
+          }
+          if (!process.exitCode) fs.appendFileSync(process.env.GITHUB_OUTPUT, "verified=true\n");
+          JS
+
+      - name: Upload report for this execution
+        if: always() && steps.report.outputs.verified == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: oecl-scientific-regression-results
-          path: scientific-regression-suite-results.json
-          if-no-files-found: warn
+          name: oecl-scientific-regression-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.OECL_REGRESSION_REPORT }}
+          if-no-files-found: error
+
+      - name: Remove temporary regression directories
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${OECL_REGRESSION_DIR:-}" && "$OECL_REGRESSION_DIR" == "$RUNNER_TEMP"/oecl-regression.* ]]; then
+            rm -rf -- "$OECL_REGRESSION_DIR"
+          fi

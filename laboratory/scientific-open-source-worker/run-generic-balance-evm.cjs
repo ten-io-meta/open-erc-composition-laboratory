@@ -6,14 +6,16 @@
  */
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
+const {randomUUID}=require("node:crypto");
 const path=require("node:path");
 const {runPinnedPair}=require("./SourceBackedHypothesisBridge.cjs");
 const {choosePair,collectSources}=require("./run-generic-source-worker.cjs");
-const {POLICY,CASES,fixture,planFor,verifyPlan,verifyWitness,hash,sha256}=
+const {POLICY,CASES,fixture,planFor,verifyPlan,verifyWitness,hash,sha256,executionSteps}=
   require("./GenericBalanceEvmProtocol.cjs");
+const {constantBooleanBehavior}=require("./GenericHypothesisPlanner.cjs");
 const ZERO="0x"+"0".repeat(40);
-const [mode,idA,idB,rootArg,outArg]=process.argv.slice(2);
-assert(["plan","execute"].includes(mode),"UNREVIEWED_GENERIC_EVM_RUN_MODE");
+const [mode,idA,idB,rootArg,outArg,through,fixtureMode]=process.argv.slice(2);
+assert(["plan","execute","analyze"].includes(mode),"UNREVIEWED_GENERIC_EVM_RUN_MODE");
 assert(idA&&idB&&idA!==idB&&rootArg&&outArg,"INVALID_GENERIC_EVM_INVOCATION");
 const root=path.resolve(rootArg),out=path.resolve(outArg);
 const planPath=path.join(out,"generic-balance-plan.json");
@@ -23,12 +25,12 @@ function compile(gathered,sources){
   assert(/^0\.8\.26\+/.test(solc.version()));
   const output=JSON.parse(solc.compile(JSON.stringify({language:"Solidity",sources,
     settings:{optimizer:{enabled:false},outputSelection:{
-      "*":{"*":["abi","evm.bytecode.object","evm.bytecode.linkReferences"]}
+      "*":{"*":["abi","evm.bytecode.object","evm.bytecode.linkReferences"],...(mode==="analyze"?{"":["ast"]}:{})}
     }}})));
   const errors=(output.errors||[]).filter(x=>x.severity==="error");
   assert.equal(errors.length,0,"LOCKED_GENERIC_BALANCE_SOLC_ERROR:"+
     errors.slice(0,2).map(e=>e.formattedMessage).join(" | "));
-  return output.contracts||{};
+  return output;
 }
 async function resolve(){
   const sourceReport=await runPinnedPair(idA,idB,root);
@@ -36,15 +38,15 @@ async function resolve(){
   const sourceInput=Object.fromEntries([...gathered.files].map(([unit,x])=>
     [unit,{content:x.content}]));
   const baseline=compile(gathered,sourceInput);
-  const originals=pair.map((ref,i)=>baseline[gathered.roots[i]]?.[ref.contract]||null);
-  const fixtures=sourceReport.participants.map((p,i)=>fixture(p,i));
+  const originals=pair.map((ref,i)=>baseline.contracts?.[gathered.roots[i]]?.[ref.contract]||null);
+  const fixtures=sourceReport.participants.map((p,i)=>fixture(p,i,fixtureMode));
   const combined={...sourceInput};
   for(const f of fixtures.filter(Boolean))combined[f.unit]={content:f.solidity};
   const compiled=fixtures.some(Boolean)?compile(gathered,combined):baseline;
-  const deployables=fixtures.map(f=>f?compiled[f.unit]?.[f.contractName]||null:null);
-  const plan=planFor(sourceReport,originals,deployables,fixtures);
+  const deployables=fixtures.map(f=>f?compiled.contracts?.[f.unit]?.[f.contractName]||null:null);
+  const plan=planFor(sourceReport,originals,deployables,fixtures,fixtureMode);
   assert(verifyPlan(plan),"GENERIC_BALANCE_PLAN_VERIFICATION_FAILED");
-  return {plan,deployables};
+  return {plan,deployables,asts:compiled.sources,fixtures};
 }
 const number=x=>BigInt(x);
 function nextState(before,step){
@@ -56,7 +58,7 @@ function nextState(before,step){
   }
   return Object.fromEntries(Object.entries(s).map(([k,v])=>[k,v.toString()]));
 }
-async function localEvm(plan,deployables){
+async function localEvm(plan,deployables,capture){
   assert(verifyPlan(plan));
   assert.equal(plan.workflowStatus,"REVIEWED_BALANCE_OPERATIONS_PREREGISTERED");
   assert.equal(process.env.HARDHAT_NETWORK||"hardhat","hardhat",
@@ -65,6 +67,11 @@ async function localEvm(plan,deployables){
   const hre=require(path.join(root,"node_modules/hardhat"));
   const provider=hre.ethers.provider;
   assert.equal(Number((await provider.getNetwork()).chainId),31337,"REMOTE_EVM_FORBIDDEN");
+  if(capture){
+    const genesis=await provider.getBlock(0);
+    assert.equal(await provider.getBlockNumber(),0,"ACQUISITION_REQUIRES_FRESH_LOCAL_CHAIN");
+    capture.genesis=genesis.hash;
+  }
   const [owner,recipient,attacker]=await hre.ethers.getSigners();
   const actors={owner:owner.address,recipient:recipient.address,attacker:attacker.address};
   const signers={OWNER:owner,ATTACKER:attacker};
@@ -156,20 +163,38 @@ async function localEvm(plan,deployables){
       ownerBalance:"0",recipientBalance:"0",attackerBalance:"0",
       totalSupply:"0",attackerAllowance:"0"});
     const cases=[];
-    for(const step of plan.cases[i].steps){
+    for(const step of executionSteps(plan,i,through)){
       const before=await snapshot(contract),connected=contract.connect(signers[step.caller]);
       const args=argsFor(step);
       assert(typeof connected[step.signature]==="function",
         "PREREGISTERED_METHOD_MISSING");
       let receipt=null,simulation=null,statePreserved=null,transactionMined=false;
       if(step.execution==="EXPECT_UNMINED_REVERT"){
-        let reverted=false;
+        const block=capture ? await provider.getBlock("latest") : null;
+        const overrides={gasLimit:POLICY.maxGasPerTransaction};
+        if(block)overrides.blockTag=block.number;
+        let returned,revertCode;
         try{
-          await connected.callStatic[step.signature](...args,
-            {gasLimit:POLICY.maxGasPerTransaction});
-        }catch{reverted=true;}
-        assert(reverted,"NEGATIVE_CONTROL_DID_NOT_REVERT:"+step.id);
-        simulation="ETH_CALL_REVERT";statePreserved=true;
+          returned=await connected.callStatic[step.signature](...args,overrides);
+        }catch(error){
+          if(error.code!=="CALL_EXCEPTION")throw error;
+          revertCode=error.code;
+        }
+        if(revertCode){
+          simulation="ETH_CALL_REVERT";
+        }else{
+          assert.equal(typeof returned,"boolean","UNEXPECTED_ETH_CALL_RETURN_ENCODING");
+          assert(block,"NON_REVERTING_CONTROL_REQUIRES_CAPTURE");
+          simulation=returned?"ETH_CALL_RETURN_TRUE":"ETH_CALL_RETURN_FALSE";
+        }
+        if(block)capture.calls.push({
+          participant:plan.selected[i].id,step:step.id,blockNumber:block.number,
+          blockHash:block.hash,from:actors[step.caller.toLowerCase()],
+          to:contract.address,data:contract.interface.encodeFunctionData(step.signature,args),
+          gasLimit:POLICY.maxGasPerTransaction,result:simulation,
+          ...(revertCode?{revertCode}:{returnValue:returned})
+        });
+        statePreserved=true;
         assert.deepEqual(await snapshot(contract),before);
       }else{
         const tx=await connected[step.signature](...args,
@@ -191,7 +216,10 @@ async function localEvm(plan,deployables){
   const witness={schemaVersion:"OECL_GENERIC_BALANCE_EVM_WITNESS_V1",
     planSha256:plan.planSha256,chainId:31337,
     providerScope:"EPHEMERAL_LOCAL_HARDHAT_BLOCK_RECHECKED",
-    actors,deployments,participants,minedReceiptCount:10,unminedNegativeCount:6,
+    actors,deployments,participants,
+    ...(through===undefined?{}:{through}),
+    minedReceiptCount:2+participants.reduce((total,p)=>total+p.minedTransactions,0),
+    unminedNegativeCount:participants.reduce((total,p)=>total+p.unminedNegativeControls,0),
     evmExecuted:true,scientificVerdict:"INCONCLUSIVE",
     compatibilityVerdict:"NOT_EVALUATED",candidateAdmission:"NOT_ADMITTED",
     fixtureHasUnsafeResearchMint:true,crossContractInteroperabilityProven:false,
@@ -199,7 +227,7 @@ async function localEvm(plan,deployables){
     limitations:[
       "Two OpenZeppelin ERC20-like implementations ran separately, not atomically together.",
       "Each deployed fixture adds an unprotected research mint unavailable in originals.",
-      "Six negative controls are unmined eth_call reverts, not mined receipts.",
+      "Negative controls are unmined eth_call reverts, not mined receipts.",
       "Reviewed local Hardhat receipts are not mainnet observations; no general ERC safety claim."
     ]};
   assert(verifyWitness(plan,witness),"LOCAL_GENERIC_BALANCE_WITNESS_INVALID");
@@ -207,7 +235,8 @@ async function localEvm(plan,deployables){
 }
 async function main(){
   fs.mkdirSync(out,{recursive:true});
-  const {plan,deployables}=await resolve();
+  const {plan,deployables,asts,fixtures}=await resolve();
+  if(through!==undefined)executionSteps(plan,0,through);
   if(mode==="plan"){
     fs.writeFileSync(planPath,JSON.stringify(plan,null,2)+"\n");
     console.log("OECL_GENERIC_BALANCE_PREREGISTRATION",JSON.stringify({
@@ -219,13 +248,40 @@ async function main(){
   const archived=JSON.parse(fs.readFileSync(planPath,"utf8"));
   assert(verifyPlan(archived),"ARCHIVED_PLAN_HASH_INVALID");
   assert.deepEqual(archived,plan,"COMPILER_ABI_AST_OR_FIXTURE_CHANGED_SINCE_PREREGISTRATION");
+  if(mode==="analyze"){
+    assert.equal(plan.workflowStatus,"REVIEWED_BALANCE_OPERATIONS_PREREGISTERED");
+    assert(through,"ANALYSIS_REQUIRES_CONTROL");
+    const facts=[];
+    for(let i=0;i<fixtures.length;i++){
+      const step=executionSteps(plan,i,through).at(-1);
+      const {unit,contractName}=fixtures[i];
+      const behavior=constantBooleanBehavior(deployables[i].abi,asts[unit].ast,contractName,step.signature);
+      if(behavior)facts.push({participant:plan.selected[i].id,control:step.id,signature:step.signature,
+        sourceSha256:plan.capabilities[i].fixtureSourceSha256,bytecodeSha256:plan.capabilities[i].creationBytecodeSha256,
+        planSha256:plan.planSha256,sourceUnit:unit,...behavior});
+    }
+    console.log(JSON.stringify(facts));
+    return;
+  }
   if(plan.workflowStatus!=="REVIEWED_BALANCE_OPERATIONS_PREREGISTERED"){
     console.log("OECL_GENERIC_BALANCE_EVM_BLOCKED",JSON.stringify({
       statuses:plan.capabilities.map(c=>c.status)}));
     return;
   }
-  const witness=await localEvm(plan,deployables);
-  fs.writeFileSync(witnessPath,JSON.stringify(witness,null,2)+"\n");
+  const capture=process.env.OECL_CAPTURE_BALANCE_ACQUISITION==="1"
+    ? {schemaVersion:"OECL_GENERIC_BALANCE_ACQUISITION_V1",acquisition:randomUUID(),
+       chainId:31337,planSha256:plan.planSha256,...(through===undefined?{}:{through})} : null;
+  const startPath=path.join(out,"generic-balance-acquisition-start.json");
+  if(capture)fs.writeFileSync(startPath,JSON.stringify(capture,null,2)+"\n",{flag:"wx"});
+  const context=capture ? {calls:[]} : null;
+  const witness=await localEvm(plan,deployables,context);
+  const witnessBytes=JSON.stringify(witness,null,2)+"\n";
+  fs.writeFileSync(witnessPath,witnessBytes,capture ? {flag:"wx"} : undefined);
+  if(capture)fs.writeFileSync(path.join(out,"generic-balance-acquisition-finish.json"),
+    JSON.stringify({
+      startSha256:sha256(fs.readFileSync(startPath)),witnessSha256:sha256(witnessBytes),
+      genesis:context.genesis,calls:context.calls
+    },null,2)+"\n",{flag:"wx"});
   console.log("OECL_GENERIC_BALANCE_LOCAL_EVM_PASS",JSON.stringify({
     mined:witness.minedReceiptCount,unminedNegative:witness.unminedNegativeCount,
     final:witness.participants.map(p=>({id:p.id,...p.finalState})),

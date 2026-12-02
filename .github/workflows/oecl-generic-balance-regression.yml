@@ -1,0 +1,76 @@
+name: OECL GenericBalance Experimental Regression
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  experimental-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: oecl
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ten-io-meta/erc8060-native-eth-value
+          ref: c7eed906835ab39fbc8439eb0493e5a5371b23a2
+          path: dependency-source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.5"
+      - name: Install locked root and EVM dependencies
+        working-directory: oecl
+        run: |
+          test "$(npm --version)" = "10.9.9"
+          npm ci --ignore-scripts --no-fund
+          npm ci --prefix integrations/secure-evm-toolchain --ignore-scripts --no-fund
+          ln -s ../oecl/integrations/secure-evm-toolchain/node_modules ../dependency-source/node_modules
+      - name: Verify experimental inputs and run the original controls
+        working-directory: oecl
+        env:
+          OECL_BALANCE_DEPENDENCY: ${{ github.workspace }}/dependency-source
+          PRIOR_ARCHIVE_URL: ${{ vars.OECL_BALANCE_PRIOR_ARCHIVE_URL }}
+          PRIOR_ARCHIVE_SHA256: ${{ vars.OECL_BALANCE_PRIOR_ARCHIVE_SHA256 }}
+          PRIOR_FINISH_SHA256: ${{ vars.OECL_BALANCE_PRIOR_FINISH_SHA256 }}
+        run: |
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          unset OECL_BALANCE_PRIOR OECL_BALANCE_PRIOR_PIN
+          bad_prior=0
+          if [[ -n "$PRIOR_ARCHIVE_URL$PRIOR_ARCHIVE_SHA256$PRIOR_FINISH_SHA256" ]]; then
+            if [[ "$PRIOR_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ && "$PRIOR_FINISH_SHA256" =~ ^[0-9a-f]{64}$ ]] &&
+               curl --fail --silent --proto '=https' --max-time 120 "$PRIOR_ARCHIVE_URL" -o "$scratch/prior.tar" &&
+               printf '%s  %s\n' "$PRIOR_ARCHIVE_SHA256" "$scratch/prior.tar" | sha256sum --check &&
+               mkdir "$scratch/prior" &&
+               python3 -c 'import sys, tarfile; a=tarfile.open(sys.argv[1]); members=a.getmembers(); assert all(m.isfile() or m.isdir() for m in members); a.extractall(sys.argv[2], filter="data")' "$scratch/prior.tar" "$scratch/prior" &&
+               printf '%s  %s\n' "$PRIOR_FINISH_SHA256" "$scratch/prior/generic-balance-acquisition-finish.json" | sha256sum --check; then
+              printf '%s\n' "$PRIOR_FINISH_SHA256" > "$scratch/finish.sha256"
+              export OECL_BALANCE_PRIOR="$scratch/prior" OECL_BALANCE_PRIOR_PIN="$scratch/finish.sha256"
+            else
+              echo "::error::EXPERIMENTAL_PREPARATION_FAILED prior acquisition or pin"
+              bad_prior=1
+            fi
+          fi
+          status=0
+          bash scripts/run-generic-balance-validation.sh "$RUNNER_TEMP/generic-balance-status.tsv" || status=$?
+          if (( bad_prior )); then exit 1; fi
+          exit "$status"
+      - name: Report controls blocked before execution
+        if: always()
+        run: |
+          report="$RUNNER_TEMP/generic-balance-status.tsv"
+          if [[ ! -f "$report" ]]; then
+            printf 'control\tstatus\treason\n' > "$report"
+          fi
+          for script in check-generic-balance-cycle.ts check-generic-balance-unexpected.ts check-grounded-explanations.ts; do
+            if ! awk -F '\t' -v script="$script" '$1 == script { found = 1 } END { exit !found }' "$report"; then
+              printf '%s\tNOT_RUN\tworkflow preparation failed or execution stopped\n' "$script" >> "$report"
+            fi
+          done
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"

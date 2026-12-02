@@ -369,6 +369,8 @@ const assimilation =
                 replicationClassification:
                     "FIRST_REPOSITORY_OBSERVATION",
 
+                // This downstream fixture starts after observation verification.
+                observationIdentityStatus: "VERIFIED",
                 assimilated:
                     true,
 

@@ -125,6 +125,8 @@ import type {
 
 export interface ScientificPipelineResult {
 
+    reviewedExperiment?: { capabilityId: string; result: unknown };
+
     knowledgeConsolidation:
         KnowledgeConsolidationResult;
 

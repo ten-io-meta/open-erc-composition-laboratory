@@ -1,13 +1,16 @@
 import {
+    mkdtemp,
     readdir,
+    rm,
+    symlink,
     stat,
     writeFile
 } from "fs/promises";
 
-import {
-    execFile,
-    spawn
-} from "child_process";
+import { execFile, spawn, type ChildProcess } from "child_process";
+import { randomInt } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
     promisify
@@ -18,6 +21,7 @@ interface RegressionResult {
     status: "PASS" | "FAIL";
     exitCode: number;
     durationMs: number;
+    preparationError?: string;
 }
 
 interface RegressionSuiteResult {
@@ -41,10 +45,16 @@ interface RegressionSuiteResult {
     empty: string[];
     coreValid: boolean;
     results: RegressionResult[];
+    experimental: { script: string; status: "NOT_RUN"; prerequisites: string[] }[];
+    notRun: string[];
+    suiteError?: string;
+    interruption?: "SIGINT" | "SIGTERM";
     typescript: {
         valid: boolean;
-        exitCode: number;
+        exitCode: number | null;
         durationMs: number;
+        status: "PASS" | "FAIL" | "NOT_RUN";
+        preparationError?: string;
     };
 }
 
@@ -72,12 +82,35 @@ const integrationRoutedChecks = new Set([
     // Requires independently generated ERC-8060 x ERC20Burnable AST/EVM evidence.
     // Executed with six pinned inputs in oecl-independent-burnable-evm.yml.
     "check-independent-burnable-native-properties.ts",
+    // Requires the pinned checkouts, modern toolchain and evidence destination
+    // provided by oecl-modern-independent-burnable-native.yml.
+    "check-pinned-modern-native-joint-parity.ts",
     // Requires same-run pinned source/EVM artifacts; runs in the independent
     // source-worker workflow with explicit artifact path and cannot run here.
     "check-ast-generated-scientist-evm-replay.ts",
     "check-ast-self-falsification-replay.ts",
     "check-preregistered-scientist-evm-replay.ts"
 ]);
+
+const experimentalPrerequisites = new Map([
+    ["check-generic-balance-cycle.ts", ["pinned dependency", "prior A archive", "trusted A pin", "fresh output"]],
+    ["check-generic-balance-unexpected.ts", ["pinned dependency", "fresh output"]],
+    ["check-grounded-explanations.ts", ["pinned dependency", "reviewed adversarial archive and pin"]]
+]);
+
+const suiteAbort = new AbortController();
+let interruption: "SIGINT" | "SIGTERM" | undefined;
+const onSigint = () => interrupt("SIGINT");
+const onSigterm = () => interrupt("SIGTERM");
+
+function interrupt(signal: "SIGINT" | "SIGTERM") {
+    interruption ??= signal;
+    suiteAbort.abort();
+}
+
+function errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
 
 const credentialGatedChecks = new Set([
     "check-live-the-graph-agent0-erc8004.ts",
@@ -154,58 +187,183 @@ async function assertCleanExternalBaseline() {
 
 function execute(
     command: string,
-    args: string[]
-): Promise<{
-    exitCode: number;
-    durationMs: number;
-}> {
-
-    return new Promise(
-        resolve => {
-
-            const startedAt =
-                Date.now();
-
-            const child =
-                spawn(
-                    command,
-                    args,
-                    {
-                        stdio: "inherit",
-                        shell: true
-                    }
-                );
-
-            child.on(
-                "close",
-                code => {
-
-                    resolve({
-                        exitCode:
-                            code ?? 1,
-                        durationMs:
-                            Date.now() - startedAt
-                    });
-
-                }
-            );
-
-            child.on(
-                "error",
-                () => {
-
-                    resolve({
-                        exitCode: 1,
-                        durationMs:
-                            Date.now() - startedAt
-                    });
-
-                }
-            );
-
+    args: string[],
+    options: { cwd?: string; env?: NodeJS.ProcessEnv; signal: AbortSignal }
+): Promise<{ exitCode: number; durationMs: number; preparationError?: string }> {
+    const startedAt = Date.now();
+    return new Promise(resolve => {
+        let preparationError: string | undefined;
+        function finish(code: number | null) {
+            resolve({
+                exitCode: preparationError ? 1 : code ?? 1,
+                durationMs: Date.now() - startedAt,
+                ...(preparationError ? { preparationError } : {})
+            });
         }
-    );
 
+        try {
+            const { signal, ...spawnOptions } = options;
+            signal.throwIfAborted();
+            const grouped = process.platform !== "win32";
+            const child = spawn(command, args, {
+                stdio: "inherit",
+                shell: process.platform === "win32" && command === "npx",
+                detached: grouped,
+                ...spawnOptions
+            });
+            let force: ReturnType<typeof setTimeout> | undefined;
+            function terminate(killSignal: NodeJS.Signals) {
+                try {
+                    if (grouped && child.pid) process.kill(-child.pid, killSignal);
+                    else child.kill(killSignal);
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+                        preparationError = errorMessage(error);
+                        console.error(`REGRESSION_PROCESS_ERROR: ${preparationError}`);
+                    }
+                }
+            }
+            const abort = () => {
+                preparationError = "Regression process interrupted";
+                terminate("SIGTERM");
+                force = setTimeout(() => terminate("SIGKILL"), 2000);
+            };
+            signal.addEventListener("abort", abort, { once: true });
+            child.once("error", error => {
+                preparationError = errorMessage(error);
+                console.error(`REGRESSION_PROCESS_ERROR: ${preparationError}`);
+            });
+            // Node emits close after both a failed spawn and a started child.
+            // Waiting for close also keeps fixture cleanup after child termination.
+            child.once("close", code => {
+                signal.removeEventListener("abort", abort);
+                clearTimeout(force);
+                if (signal.aborted && grouped && child.pid) terminate("SIGKILL");
+                finish(code);
+            });
+        } catch (error) {
+            preparationError = errorMessage(error);
+            console.error(`REGRESSION_PROCESS_ERROR: ${preparationError}`);
+            finish(1);
+        }
+    });
+}
+
+const acquisitionChecks = new Set([
+    "check-pinned-observation-build.ts",
+    "check-supervised-observation.ts",
+    "check-shared-hardhat-observation.ts"
+]);
+
+const reservableRevision = "5b7a407553ccf280ab4f751a792771b660ad287a";
+
+async function startAcquisitionRpc(
+    node: ChildProcess,
+    chainId: number,
+    signal: AbortSignal
+): Promise<number> {
+    let output = "";
+    let port: number | undefined;
+    let failure: string | undefined;
+    node.once("error", error => { failure = error.message; });
+    node.stdout?.on("data", chunk => {
+        output += String(chunk);
+        const address = output.match(/Started HTTP and WebSocket JSON-RPC server at http:\/\/127\.0\.0\.1:(\d+)\//);
+        if (address) port = Number(address[1]);
+        output = output.slice(-1024);
+    });
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+        signal.throwIfAborted();
+        if (failure || node.exitCode !== null || node.signalCode !== null) {
+            throw new Error(failure ?? `Hardhat exited (${node.exitCode ?? node.signalCode})`);
+        }
+        if (port) {
+            const response = await fetch(`http://127.0.0.1:${port}/`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
+                signal: AbortSignal.any([signal, AbortSignal.timeout(2000)])
+            });
+            const message = await response.json() as { id?: number; result?: string };
+            if (!response.ok || message.id !== 1 || message.result !== `0x${chainId.toString(16)}`) {
+                throw new Error("RPC chain identity did not match the test fixture");
+            }
+            return port;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error("Timed out waiting for the owned Hardhat listener");
+}
+
+async function stopAcquisitionRpc(node: ChildProcess): Promise<void> {
+    if (!node.pid || node.exitCode !== null || node.signalCode !== null) return;
+    await new Promise<void>(resolve => {
+        const force = setTimeout(() => node.kill("SIGKILL"), 2000);
+        node.once("close", () => { clearTimeout(force); resolve(); });
+        node.kill("SIGTERM");
+    });
+}
+
+async function executeAcquisitionCheck(script: string) {
+    const startedAt = Date.now();
+    const root = process.cwd();
+    const toolchain = join(root, "integrations", "secure-evm-toolchain", "node_modules");
+    const checkout = join(root, "external", "github", "ten-io-meta", "erc8060-reservable");
+    const signal = suiteAbort.signal;
+    let fixture: string | undefined;
+    let node: ChildProcess | undefined;
+    let result: { exitCode: number; durationMs: number; preparationError?: string };
+    try {
+        signal.throwIfAborted();
+        fixture = await mkdtemp(join(tmpdir(), "oecl-acquisition-"));
+        const chainId = randomInt(100_000, 2_000_000_000);
+        await writeFile(join(fixture, "package.json"), '{"private":true}\n');
+        await writeFile(join(fixture, "hardhat.config.js"),
+            `module.exports = { networks: { hardhat: { chainId: ${chainId} } } };\n`);
+        await symlink(toolchain, join(fixture, "node_modules"), "junction");
+        const env: NodeJS.ProcessEnv = { ...process.env, HARDHAT_NETWORK: "hardhat" };
+        const pinnedBuild = script === "check-pinned-observation-build.ts";
+        const args = [join(root, "node_modules", "tsx", "dist", "cli.mjs"), join(root, "scripts", script)];
+        if (pinnedBuild) {
+            const { stdout } = await execFileAsync("git", ["-C", checkout, "rev-parse", "HEAD"]);
+            if (stdout.trim() !== reservableRevision) throw new Error("Unexpected Reservable revision");
+        }
+        signal.throwIfAborted();
+        if (script !== "check-supervised-observation.ts") {
+            node = spawn(process.execPath, [
+                join(toolchain, "hardhat", "internal", "cli", "bootstrap.js"),
+                "node", "--hostname", "127.0.0.1", "--port", "0"
+            ], { cwd: fixture, env, stdio: ["ignore", "pipe", "inherit"] });
+            const port = await startAcquisitionRpc(node, chainId, signal);
+            console.log(`ACQUISITION_RPC ${script} pid=${node.pid} port=${port} chainId=${chainId}`);
+            if (pinnedBuild) args.push(checkout, reservableRevision, String(port));
+            else env.OECL_TEST_RPC_PORT = String(port);
+        }
+        result = await execute(process.execPath, args, {
+            cwd: pinnedBuild ? root : fixture, env, signal: signal
+        });
+    } catch (error) {
+        const preparationError = error instanceof Error ? error.message : String(error);
+        console.error(`ACQUISITION_PREPARATION_FAILED ${script}: ${preparationError}`);
+        result = { exitCode: 1, durationMs: Date.now() - startedAt, preparationError };
+    } finally {
+        try {
+            try {
+                if (node) await stopAcquisitionRpc(node);
+            } finally {
+                if (fixture) await rm(fixture, { recursive: true, force: true });
+            }
+        } catch (error) {
+            const cleanupError = `ACQUISITION_CLEANUP_FAILED ${script}: ${errorMessage(error)}`;
+            console.error(cleanupError);
+            result = {
+                exitCode: 1, durationMs: Date.now() - startedAt,
+                preparationError: [result.preparationError, cleanupError].filter(Boolean).join("; ")
+            };
+        }
+    }
+    return result;
 }
 
 async function main() {
@@ -216,12 +374,15 @@ async function main() {
     console.log("====================================");
     console.log("");
 
-    await assertCleanExternalBaseline();
-
-    const entries =
-        await readdir(
-            "./scripts"
-        );
+    let suiteError: string | undefined;
+    function recordSuiteError(error: unknown) {
+        suiteError = errorMessage(error);
+        console.error(suiteError);
+    }
+    const entries = await readdir("./scripts").catch(error => {
+        recordSuiteError(error);
+        return [];
+    });
 
     const discovered =
         entries
@@ -241,6 +402,7 @@ async function main() {
     const integrationRouted:string[]=[];
     const credentialBlocked:string[]=[];
 
+    const experimental: RegressionSuiteResult["experimental"] = [];
     const controlled:
         string[] = [];
 
@@ -249,10 +411,13 @@ async function main() {
         of discovered
     ) {
 
-        const information =
-            await stat(
-                `./scripts/${script}`
-            );
+        const information = await stat(`./scripts/${script}`).catch(error => {
+            recordSuiteError(error);
+        });
+        if (!information) {
+            controlled.push(script);
+            continue;
+        }
 
         if (
             information.size === 0
@@ -280,6 +445,11 @@ async function main() {
 
         }
 
+        const prerequisites = experimentalPrerequisites.get(script);
+        if (prerequisites) {
+            experimental.push({ script, status: "NOT_RUN", prerequisites });
+            continue;
+        }
         if (integrationRoutedChecks.has(script)) {
             integrationRouted.push(script);
             continue;
@@ -320,9 +490,13 @@ async function main() {
     const results:
         RegressionResult[] = [];
 
+    if (!suiteError && !suiteAbort.signal.aborted) {
+        await assertCleanExternalBaseline().catch(recordSuiteError);
+    }
+
     for (
         let index = 0;
-        index < controlled.length;
+        index < controlled.length && !suiteError && !suiteAbort.signal.aborted;
         index++
     ) {
 
@@ -333,16 +507,9 @@ async function main() {
             `[${index + 1}/${controlled.length}] RUNNING ${script}`
         );
 
-        const execution =
-            await execute(
-                "npx",
-                [
-                    "tsx",
-                    `scripts/${script}`
-                ]
-            );
-
-        await assertCleanExternalBaseline();
+        const execution = acquisitionChecks.has(script)
+            ? await executeAcquisitionCheck(script)
+            : await execute("npx", ["tsx", `scripts/${script}`], { signal: suiteAbort.signal });
 
         const status:
             RegressionResult["status"] =
@@ -355,8 +522,10 @@ async function main() {
             status,
             exitCode:
                 execution.exitCode,
-            durationMs:
-                execution.durationMs
+            durationMs: execution.durationMs,
+            ...("preparationError" in execution && execution.preparationError
+                ? { preparationError: execution.preparationError }
+                : {})
         });
 
         console.log(
@@ -366,21 +535,14 @@ async function main() {
         );
 
         console.log("");
-
+        if (!suiteAbort.signal.aborted) {
+            await assertCleanExternalBaseline().catch(recordSuiteError);
+        }
     }
 
-    console.log(
-        "TYPESCRIPT RUNNING"
-    );
-
-    const typescript =
-        await execute(
-            "npx",
-            [
-                "tsc",
-                "--noEmit"
-            ]
-        );
+    const typescript = suiteError || suiteAbort.signal.aborted
+        ? undefined
+        : await execute("npx", ["tsc", "--noEmit"], { signal: suiteAbort.signal });
 
     const passed =
         results.filter(
@@ -393,17 +555,17 @@ async function main() {
         passed;
 
     const typescriptValid =
-        typescript.exitCode === 0;
+        typescript?.exitCode === 0;
 
     const coreValid =
-        failed === 0 &&
+        !suiteError && !interruption && failed === 0 &&
         typescriptValid &&
         empty.length === 0;
 
     // The full scientific suite remains INCOMPLETE until the routed external
     // tests and live credentials have also been independently verified.
     const valid = coreValid &&
-        integrationRouted.length === 0 &&
+        experimental.length === 0 && integrationRouted.length === 0 &&
         credentialBlocked.length === 0;
 
     const result:
@@ -450,30 +612,34 @@ async function main() {
             coreValid,
 
             results,
+            experimental,
+            notRun: controlled.slice(results.length),
+            suiteError,
+            interruption,
 
             typescript: {
-
-                valid:
-                    typescriptValid,
-
-                exitCode:
-                    typescript.exitCode,
-
-                durationMs:
-                    typescript.durationMs
-
+                valid: typescriptValid,
+                exitCode: typescript?.exitCode ?? null,
+                durationMs: typescript?.durationMs ?? 0,
+                status: typescript ? (typescriptValid ? "PASS" : "FAIL") : "NOT_RUN",
+                preparationError: typescript?.preparationError
             }
 
         };
 
-    await writeFile(
-        "./scientific-regression-suite-results.json",
-        JSON.stringify(
-            result,
-            null,
-            4
-        )
-    );
+    const runReport = process.env.OECL_REGRESSION_REPORT;
+    const reportPath = runReport ?? "./scientific-regression-suite-results.json";
+    const execution = runReport ? {
+        revision: process.env.GITHUB_SHA,
+        runId: process.env.GITHUB_RUN_ID,
+        attempt: process.env.GITHUB_RUN_ATTEMPT
+    } : undefined;
+    if (execution && Object.values(execution).some(value => !value)) {
+        throw new Error("REGRESSION_REPORT_EXECUTION_IDENTITY_REQUIRED");
+    }
+    await writeFile(reportPath, JSON.stringify({ ...result, execution }, null, 4), {
+        flag: runReport ? "wx" : "w"
+    });
 
     console.log("");
     console.log("====================================");
@@ -501,9 +667,12 @@ async function main() {
     );
 
     console.log(
-        `TypeScript: ${typescriptValid ? "PASS" : "FAIL"}`
+        `TypeScript: ${result.typescript.status}`
     );
 
+    for (const item of experimental) {
+        console.log(`EXPERIMENTAL NOT_RUN ${item.script}: ${item.prerequisites.join(", ")}`);
+    }
     console.log(`Core regression: ${coreValid ? "PASS" : "FAIL"}`);
     console.log(`Integration routed (NOT RUN): ${integrationRouted.length}`);
     console.log(`Credential blocked (NOT RUN): ${credentialBlocked.length}`);
@@ -514,7 +683,7 @@ async function main() {
     console.log("");
 
     console.log(
-        "Result: ./scientific-regression-suite-results.json"
+        `Result: ${reportPath}`
     );
 
     // Keep full-suite validity false while credentials/integration remain unrun.
@@ -525,12 +694,14 @@ async function main() {
     ) {
 
         process.exitCode =
-            1;
+            interruption === "SIGINT" ? 130 : interruption === "SIGTERM" ? 143 : 1;
 
     }
 
 }
 
+process.on("SIGINT", onSigint);
+process.on("SIGTERM", onSigterm);
 main().catch(
     error => {
 
@@ -542,4 +713,7 @@ main().catch(
             1;
 
     }
-);
+).finally(() => {
+    process.removeListener("SIGINT", onSigint);
+    process.removeListener("SIGTERM", onSigterm);
+});

@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/oecl-modern-independent-burnable-native.yml'
       - 'integrations/modern-evm-toolchain/**'
+      - 'integrations/secure-evm-toolchain/**'
       - 'integrations/erc8060-erc20-burnable/**'
       - 'laboratory/scientific-joint-contract-harness/controls/ScientificErc8060Erc8098ModernPinnedRecipe.ts'
       - 'scripts/check-pinned-modern-native-joint-parity.ts'
@@ -97,8 +98,10 @@ jobs:
             source-8060 source-openzeppelin oecl/integrations/modern-evm-toolchain
 
       - name: Run real OECL native executor with both historical and modern bilateral EVM drivers
-        run: |
-          (cd oecl && OECL_AUDITED_EVM_TOOLCHAIN_READY=1 npx tsx scripts/check-pinned-modern-native-joint-parity.ts ../source-8060 ../source-8098 integrations/modern-evm-toolchain ../evidence/pinned-modern-native-harness-parity.json)
+        working-directory: oecl
+        env:
+          OECL_AUDITED_EVM_TOOLCHAIN_READY: '1'
+        run: npx tsx scripts/check-pinned-modern-native-joint-parity.ts ../source-8060 ../source-8098 integrations/modern-evm-toolchain ../evidence/pinned-modern-native-harness-parity.json
       - name: Require absolute zero reported modern npm advisories including low
         working-directory: oecl/integrations/modern-evm-toolchain
         run: npm audit --audit-level=low

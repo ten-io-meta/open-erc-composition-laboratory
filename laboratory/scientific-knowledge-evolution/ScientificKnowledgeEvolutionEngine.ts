@@ -261,7 +261,7 @@ const validationByPatternRelation =
                             ? matchingValidation.status
                             : "NOT_EVALUATED";
 
-                const contradictionCount =
+                const currentContradictionCount =
                     Math.max(
                         0,
                         Number(
@@ -323,16 +323,36 @@ const independentSources =
                         ? previous.campaignsObserved + 1
                         : 1;
 
-                const currentStatus =
+                const hasCurrentSupport =
+                    (matchingValidation?.supportingEvidenceIds ?? []).some(
+                        id => typeof id === "string" && id.trim().length > 0
+                    );
+
+                const evaluatedStatus =
                     this.resolveStatus(
                         item.newStatus,
                         validationStatus,
+                        hasCurrentSupport,
                         matchingConsensus
                             ?.consensusLevel,
                         confidence,
                         independentSources,
                         campaignsObserved
                     );
+
+                const decisionDeferred =
+                    previous !== undefined &&
+                    evaluatedStatus === "EMERGING" &&
+                    (validationStatus === "NOT_EVALUATED" ||
+                        validationStatus === "INCONCLUSIVE" ||
+                        (validationStatus === "VALIDATED" && !hasCurrentSupport));
+
+                const deferredState = decisionDeferred ? previous : undefined;
+                const currentStatus = deferredState?.status ?? evaluatedStatus;
+                const contradictionCount = Math.max(
+                    currentContradictionCount,
+                    deferredState?.contradictionCount ?? 0
+                );
 
                 const confidenceHistory =
                     this.appendHistory(
@@ -389,37 +409,21 @@ confidenceHistory,
 sourceHistory
     );
 
+                const consecutiveStableCampaigns =
+                    deferredState?.consecutiveStableCampaigns ??
+                    this.stableCampaignsFor(previous, currentStatus, confidence, independentSources);
+
                 const maturityLevel =
+                    deferredState?.maturityLevel ??
                     this.maturityFor({
-                        status:
-                            currentStatus,
-
+                        status: currentStatus,
                         campaignsObserved,
-
-                        consecutiveStableCampaigns:
-                            this.stableCampaignsFor(
-                                previous,
-                                currentStatus,
-                                confidence,
-                                independentSources
-                            ),
-
+                        consecutiveStableCampaigns,
                         confidence,
-
                         independentSources,
-
                         contradictionCount,
-
                         validationStatus
                     });
-
-                const consecutiveStableCampaigns =
-                    this.stableCampaignsFor(
-                        previous,
-                        currentStatus,
-                        confidence,
-                        independentSources
-                    );
 
                 const statusChanged =
                     Boolean(
@@ -444,6 +448,7 @@ sourceHistory
                     currentRank > previousRank;
 
                 const degraded =
+                    !decisionDeferred &&
                     previousRank !== null &&
                     currentRank < previousRank;
 
@@ -599,10 +604,9 @@ contradictoryEvidenceRepositories:
                 );
 
                 const evolutionType =
-                    this.determineEvolutionType(
-                        previous,
-                        state
-                    );
+                    decisionDeferred
+                        ? "UNCHANGED"
+                        : this.determineEvolutionType(previous, state);
 
                 evolutions.push({
 
@@ -670,11 +674,11 @@ originTargetId:
                         state.campaignsObserved,
 
                     explanation:
-                        this.explanationFor(
-                            evolutionType,
-                            previous,
-                            state
-                        )
+                        decisionDeferred
+                            ? `Current validation: ${validationStatus}. ` +
+                                "Historical status and available evidence references are retained. " +
+                                "Historical support has not been reverified in this campaign."
+                            : this.explanationFor(evolutionType, previous, state)
 
                 });
 
@@ -1059,11 +1063,10 @@ private normalizePreviousState(
                 : [],
 
         knowledgeId:
-            this.knowledgeIdFor(
-                this.canonicalStatement(
-                    state.statement
-                )
-            ),
+            state.originTargetId === "PREREGISTERED:" + state.knowledgeId &&
+            state.sourceConclusionId === state.knowledgeId && state.sourcePatternId === state.knowledgeId
+                ? state.knowledgeId
+                : this.knowledgeIdFor(this.canonicalStatement(state.statement)),
 
         maturityLevel:
             state.maturityLevel ??
@@ -1133,6 +1136,7 @@ private normalizePreviousState(
     private resolveStatus(
         consolidationStatus: string,
         validationStatus: string,
+        hasSupportingEvidence: boolean,
         consensusLevel: string | undefined,
         confidence: number,
         independentSources: number,
@@ -1151,62 +1155,26 @@ private normalizePreviousState(
             return "CHALLENGED";
         }
 
-        if (
-            validationStatus === "VALIDATED" &&
-            consensusLevel === "STRONG" &&
-            confidence >= 90 &&
-            independentSources >= 3 &&
-            campaignsObserved >= 3
-        ) {
-            return "CANONICAL";
-        }
+        if (validationStatus === "VALIDATED" && hasSupportingEvidence) {
+            if (
+                consensusLevel === "STRONG" &&
+                confidence >= 90 &&
+                independentSources >= 3 &&
+                campaignsObserved >= 3
+            ) {
+                return "CANONICAL";
+            }
 
-        if (
-            validationStatus === "VALIDATED" &&
-            confidence >= 80
-        ) {
-            return "ESTABLISHED";
-        }
-
-        switch (
-            consolidationStatus
-        ) {
-
-            case "CANONICAL":
-
-                return (
-                    confidence >= 90 &&
-                    independentSources >= 3 &&
-                    campaignsObserved >= 3
-                )
-                    ? "CANONICAL"
-                    : "ESTABLISHED";
-
-            case "ESTABLISHED":
-
+            if (confidence >= 80) {
                 return "ESTABLISHED";
+            }
 
-            case "SUPPORTED":
-
+            if (confidence >= 75 && independentSources >= 2) {
                 return "SUPPORTED";
-
-            case "ARCHIVED":
-
-                return "ARCHIVED";
-
-            default:
-
-                if (
-                    confidence >= 75 &&
-                    independentSources >= 2
-                ) {
-                    return "SUPPORTED";
-                }
-
-                return "EMERGING";
-
+            }
         }
 
+        return consolidationStatus === "ARCHIVED" ? "ARCHIVED" : "EMERGING";
     }
 
     private determineEvolutionType(

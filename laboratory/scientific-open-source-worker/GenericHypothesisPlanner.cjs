@@ -62,6 +62,22 @@ function discover({abi, ast, source}) {
     status:"SOURCE_IDENTITY_UNATTESTED", executionAuthorized:false,
     hypotheses:hypotheses.sort((a,b)=>a.signature.localeCompare(b.signature))};
 }
+// Derive only behavior proven by the exact function body. Unhandled ASTs abstain.
+function constantBooleanBehavior(abi, ast, contractName, signature){
+  const entries=functionEntries(abi).filter(entry=>exactSignature(entry)===signature);
+  if(entries.length!==1 || entries[0].outputs.length!==1 || entries[0].outputs[0].type!=="bool") return null;
+  const contracts=ast?.nodes?.filter(node=>node.nodeType==="ContractDefinition"&&node.name===contractName);
+  if(contracts?.length!==1)return null;
+  const functions=contracts[0].nodes.filter(node=>node.nodeType==="FunctionDefinition"&&
+    node.kind==="function"&&node.implemented&&
+    node.name+"("+node.parameters.parameters.map(parameter=>parameter.typeDescriptions?.typeString).join(",")+")"===signature);
+  if(functions.length!==1||functions[0].modifiers?.length!==0)return null;
+  const statements=functions[0].body?.statements;
+  const returned=statements?.[0]?.expression;
+  if(statements?.length!==1||statements[0].nodeType!=="Return"||
+    returned?.nodeType!=="Literal"||returned.kind!=="bool"||!["true","false"].includes(returned.value))return null;
+  return {mechanism:"UNCONDITIONAL_BOOLEAN_RETURN",value:returned.value==="true",location:statements[0].src};
+}
 function assess(hypothesis, evidence) {
   if (!hypothesis || hypothesis.status !== "HYPOTHESIS_ONLY" ||
       !isHash(hypothesis.id) || !isHash(hypothesis.sourceSha256)) {
@@ -73,4 +89,4 @@ function assess(hypothesis, evidence) {
     "NOT_EXECUTED", verdict:"INCONCLUSIVE", compatibilityVerdict:"NOT_EVALUATED",
     candidateAdmission:"NOT_ADMITTED", executionAuthorized:false};
 }
-module.exports={discover,assess,hash};
+module.exports={discover,assess,hash,constantBooleanBehavior};

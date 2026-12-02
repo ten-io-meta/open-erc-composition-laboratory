@@ -339,6 +339,8 @@ const assimilations:
             action:
                 "STRENGTHEN",
 
+            // This downstream fixture starts after observation verification.
+            observationIdentityStatus: "VERIFIED",
             assimilated:
                 true,
 
@@ -373,6 +375,8 @@ replicationClassification:
             action:
                 "CHALLENGE",
 
+            // This downstream fixture starts after observation verification.
+            observationIdentityStatus: "VERIFIED",
             assimilated:
                 true,
 
@@ -408,6 +412,8 @@ replicationClassification:
             action:
                 "STRENGTHEN",
 
+            // This downstream fixture starts after observation verification.
+            observationIdentityStatus: "VERIFIED",
             assimilated:
                 true,
 
@@ -437,6 +443,8 @@ replicationClassification:
             action:
                 "CHALLENGE",
 
+            // This downstream fixture starts after observation verification.
+            observationIdentityStatus: "VERIFIED",
             assimilated:
                 true,
 

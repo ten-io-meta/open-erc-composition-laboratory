@@ -48,8 +48,8 @@ export class KnowledgeEvolutionEngine {
 
     private statusFor(entry: KnowledgeEntry): KnowledgeEntry["status"] {
 
-        if (entry.unsupported > entry.confirmed + entry.partial) {
-            return "REJECTED";
+        if (!(entry.confirmed > 0)) {
+            return "EMERGING";
         }
 
         if (entry.observations >= 8 && entry.averageConfidence >= 95) {

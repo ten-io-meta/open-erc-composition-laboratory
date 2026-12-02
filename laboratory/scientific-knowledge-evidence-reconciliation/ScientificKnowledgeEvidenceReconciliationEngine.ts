@@ -101,26 +101,18 @@ export class ScientificKnowledgeEvidenceReconciliationEngine {
                      * assimilation is allowed to produce an
                      * epistemic evidence transition.
                      */
-                    const newlyAssimilated =
-                        knowledgeAssimilations.filter(
-                            item =>
-                                item.assimilated === true
-                        );
-
-
-                    const newlyStrengthened =
-                        strengthened.filter(
-                            item =>
-                                item.assimilated === true
-                        );
-
-
-                    const newlyChallenged =
-                        challenged.filter(
-                            item =>
-                                item.assimilated === true
-                        );
-
+                    const observationReviewEvidenceIds = knowledgeAssimilations
+                        .filter(item => item.reinterpretation === true ||
+                            (item.action !== "HOLD" && (
+                                (item.assimilated && item.observationIdentityStatus !== "VERIFIED") ||
+                                item.replicationClassification === "NOT_APPLICABLE"
+                            )))
+                        .map(item => item.evidenceId);
+                    const newlyAssimilated = knowledgeAssimilations.filter(
+                        item => item.assimilated === true && item.observationIdentityStatus === "VERIFIED"
+                    );
+                    const newlyStrengthened = newlyAssimilated.filter(item => item.action === "STRENGTHEN");
+                    const newlyChallenged = newlyAssimilated.filter(item => item.action === "CHALLENGE");
 
                     const supportingEvidenceIds =
                         newlyStrengthened.map(
@@ -215,7 +207,7 @@ const firstRepositoryObservations =
 
 
                     const scientificEvidenceTransition =
-                        this.evidenceTransitionFor(
+                        observationReviewEvidenceIds.length > 0 ? "HELD" : this.evidenceTransitionFor(
                             newlyStrengthened.length,
                             newlyChallenged.length,
                             held.length,
@@ -228,6 +220,8 @@ const firstRepositoryObservations =
                         ...knowledgeEvolution,
 
                         scientificEvidencePressure: {
+
+                            observationReviewEvidenceIds: this.uniqueIds(observationReviewEvidenceIds),
 
                             strengthened:
                                 strengthened.length,

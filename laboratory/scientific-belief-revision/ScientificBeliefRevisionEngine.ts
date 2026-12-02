@@ -232,7 +232,10 @@ export class ScientificBeliefRevisionEngine {
             repositoriesObserved.length > 1 ||
             crossRepositoryEvidenceObserved;
 
+        const pendingObservationReview =
+            (evidencePressure?.observationReviewEvidenceIds?.length ?? 0) > 0;
         const requiresScientificReview =
+            pendingObservationReview ||
             decision === "REVIEW_SUPPORT" ||
             decision === "REVIEW_CHALLENGE" ||
             decision === "REVIEW_CONFLICT";
@@ -260,14 +263,10 @@ export class ScientificBeliefRevisionEngine {
                 0,
 
             supportingEvidenceAdded:
-                evidencePressure
-                    ?.strengthened ??
-                0,
+                evidencePressure?.supportingEvidenceIds?.length ?? 0,
 
             contradictoryEvidenceAdded:
-                evidencePressure
-                    ?.challenged ??
-                0,
+                evidencePressure?.contradictoryEvidenceIds?.length ?? 0,
 
             repositoryDiversityObserved,
 
@@ -310,8 +309,11 @@ export class ScientificBeliefRevisionEngine {
 
             requiresFurtherExperiment,
 
-            rationale:
-                this.rationaleFor(
+            rationale: [
+                ...(pendingObservationReview
+                    ? ["Observation provenance or interpretation requires scientific review before directional authorization."]
+                    : []),
+                ...this.rationaleFor(
                     decision,
                     {
                         repositoryDiversityObserved,
@@ -321,6 +323,7 @@ export class ScientificBeliefRevisionEngine {
                         sourceProvenanceUnknown
                     }
                 )
+            ]
         };
 
     }

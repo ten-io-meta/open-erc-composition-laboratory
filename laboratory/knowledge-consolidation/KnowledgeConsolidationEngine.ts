@@ -14,33 +14,6 @@ export class KnowledgeConsolidationEngine {
 
         for (const assessment of confidence.assessments ?? []) {
 
-            const previousStatus = "EMERGING";
-
-            let newStatus: KnowledgeConsolidation["newStatus"] =
-                "EMERGING";
-
-            let action: KnowledgeConsolidation["action"] =
-                "RETAINED";
-
-            if (assessment.calculatedConfidence >= 95) {
-
-                newStatus = "CANONICAL";
-                action = "PROMOTED";
-
-            }
-            else if (assessment.calculatedConfidence >= 85) {
-
-                newStatus = "ESTABLISHED";
-                action = "PROMOTED";
-
-            }
-            else if (assessment.calculatedConfidence >= 70) {
-
-                newStatus = "SUPPORTED";
-                action = "PROMOTED";
-
-            }
-
             consolidations.push({
 
                 consolidationId:
@@ -61,9 +34,9 @@ sourcePatternRelation:
                 statement:
                     assessment.statement,
 
-                previousStatus,
+                previousStatus: "EMERGING",
 
-                newStatus,
+                newStatus: "EMERGING",
 
                 confidenceBefore: 0,
 
@@ -89,7 +62,7 @@ independentSources:
 
 campaignsObserved: 1,
 
-                action,
+                action: "RETAINED",
 
                 explanation:
     `Consolidated with ${assessment.independentSources} explicitly established independent source(s) and confidence ${assessment.calculatedConfidence}.`

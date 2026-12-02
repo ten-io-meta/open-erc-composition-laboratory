@@ -18,6 +18,11 @@ import type {
     ScientificRuntimeOutcomeAdapterResult
 } from "./ScientificRuntimeOutcomeAdapterResult.js";
 
+export function runtimeExecutionKey(item: Pick<ScientificRuntimeExecution,
+    "executionPlanId" | "executionTaskId" | "experimentId" | "stepId" | "targetId">): string {
+    return JSON.stringify([item.executionPlanId, item.executionTaskId, item.experimentId, item.stepId, item.targetId]);
+}
+
 export class ScientificRuntimeOutcomeAdapter {
 
     build(
@@ -30,10 +35,10 @@ export class ScientificRuntimeOutcomeAdapter {
 
         try {
 
-            const runtimeByStep =
+            const runtimeByExecution =
                 new Map<
                     string,
-                    ScientificRuntimeExecution
+                    ScientificRuntimeExecution | null
                 >();
 
             for (
@@ -41,10 +46,8 @@ export class ScientificRuntimeOutcomeAdapter {
                 of runtime.executions ?? []
             ) {
 
-                runtimeByStep.set(
-                    execution.stepId,
-                    execution
-                );
+                const key = runtimeExecutionKey(execution);
+                runtimeByExecution.set(key, runtimeByExecution.has(key) ? null : execution);
 
             }
 
@@ -68,8 +71,8 @@ export class ScientificRuntimeOutcomeAdapter {
                     outcome => {
 
                         const execution =
-                            runtimeByStep.get(
-                                outcome.stepId
+                            runtimeByExecution.get(
+                                runtimeExecutionKey(outcome)
                             );
 
                         if (
@@ -121,10 +124,22 @@ export class ScientificRuntimeOutcomeAdapter {
 
                             case "UNSUPPORTED":
 
-                                unchanged++;
                                 unsupportedIgnored++;
+                                // Preserve the selected target as operational metadata only.
+                                if (
+                                    outcome.repository === execution.repository &&
+                                    outcome.selectedExecutableTarget === execution.selectedExecutableTarget
+                                ) {
+                                    unchanged++;
+                                    return outcome;
+                                }
 
-                                return outcome;
+                                updated++;
+                                return {
+                                    ...outcome,
+                                    repository: execution.repository,
+                                    selectedExecutableTarget: execution.selectedExecutableTarget
+                                };
 
                             case "SKIPPED":
 

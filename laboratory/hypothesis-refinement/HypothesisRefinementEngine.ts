@@ -1,10 +1,38 @@
 import type { RefinedHypothesis } from "./RefinedHypothesis.js";
 import type { HypothesisRefinementResult } from "./HypothesisRefinementResult.js";
 
+import { createHash } from "node:crypto";
+
+export interface SourceBehavior {
+    scope: string;
+    control: string;
+    signature: string;
+    mechanism: string;
+    outcome: string;
+    source: { sha256: string; unit: string; location: string };
+}
+
+export interface DiscrepancyEvidence {
+    observation: { verified: boolean; id: string; scope: string; expected: string; observed: string };
+    sourceBehaviors: readonly SourceBehavior[];
+}
+
+export interface GroundedExplanation {
+    id: string;
+    assertion: string;
+    grounding: string;
+    references: Array<SourceBehavior["source"] | { observationId: string }>;
+    conditions: string[];
+    scope: string;
+    predictions: Record<string, string>;
+    limitations: string[];
+}
+
 export class HypothesisRefinementEngine {
 
     build(
-        questions: any
+        questions: any,
+        evidenceByQuestion?: ReadonlyMap<string, DiscrepancyEvidence>
     ): HypothesisRefinementResult {
 
         const refinedHypotheses: RefinedHypothesis[] = [];
@@ -22,7 +50,7 @@ export class HypothesisRefinementEngine {
                 rationale
             );
 
-            refinedHypotheses.push({
+            const refinement: RefinedHypothesis = {
                 refinedHypothesisId:
                     `REFINED-HYP-${String(counter++).padStart(5, "0")}`,
 
@@ -45,7 +73,12 @@ export class HypothesisRefinementEngine {
 
                 rationale:
                     `Generated from research question ${question.questionId}: ${rationale}`
-            });
+            };
+            const evidence = evidenceByQuestion?.get(question.questionId);
+            if (evidence) {
+                refinement.explanations = this.explainDiscrepancy(refinement, evidence.observation, evidence.sourceBehaviors);
+            }
+            refinedHypotheses.push(refinement);
 
         }
 
@@ -62,6 +95,42 @@ export class HypothesisRefinementEngine {
             errors: []
         };
 
+    }
+
+    explainDiscrepancy(
+        hypothesis: RefinedHypothesis,
+        observation: DiscrepancyEvidence["observation"],
+        sourceBehaviors: readonly SourceBehavior[]
+    ): GroundedExplanation[] {
+        if (hypothesis.action !== "SPLIT" || !observation.verified ||
+            !observation.id || observation.expected === observation.observed) return [];
+
+        const alternatives = new Map<string, GroundedExplanation>();
+        for (const fact of sourceBehaviors) {
+            if (fact.scope !== observation.scope || !fact.control || !fact.outcome || !fact.signature ||
+                !fact.mechanism || !fact.source.unit || !/^\d+:\d+:\d+$/.test(fact.source.location) ||
+                !/^[a-f0-9]{64}$/.test(fact.source.sha256)) continue;
+            const identity = [fact.scope, fact.signature, fact.control, fact.mechanism, fact.outcome];
+            const id = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+            const prior = alternatives.get(id);
+            if (prior) {
+                if (!prior.references.some(reference => "sha256" in reference &&
+                    reference.sha256 === fact.source.sha256 && reference.unit === fact.source.unit &&
+                    reference.location === fact.source.location)) prior.references.push(fact.source);
+                continue;
+            }
+            alternatives.set(id, {
+                id, scope: fact.scope,
+                assertion: `${fact.signature} produces ${fact.outcome} under ${fact.control}.`,
+                grounding: fact.mechanism,
+                references: [fact.source, { observationId: observation.id }],
+                conditions: [fact.control],
+                predictions: { [fact.control]: fact.outcome },
+                limitations: ["Source-derived for the exact reviewed scope.",
+                    "The reference observation motivated the investigation and does not independently establish the mechanism."]
+            });
+        }
+        return Array.from(alternatives.values());
     }
 
     private actionFor(

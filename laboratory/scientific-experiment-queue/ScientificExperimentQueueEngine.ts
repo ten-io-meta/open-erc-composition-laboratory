@@ -24,7 +24,7 @@ export class ScientificExperimentQueueEngine {
     build(
         campaignId: string,
         autonomous:
-            AutonomousExperimentResult,
+            Pick<AutonomousExperimentResult, "experiments">,
         retest:
             ScientificRetestExperimentResult
     ): ScientificExperimentQueueResult {

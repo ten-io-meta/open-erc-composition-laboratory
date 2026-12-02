@@ -42,7 +42,10 @@ const checkAbi=(abi,sig,types)=>{
     e.outputs?.map(x=>x.type).join(",")===types[1].join(",")&&
     e.stateMutability===types[2]).length===1;
 };
-function fixture(profile,index){
+const ADVERSARIAL_FIXTURE="TEST_ONLY_TRANSFER_FROM_RETURNS_FALSE";
+const UNMINED_RESULTS=Object.freeze(["ETH_CALL_REVERT","ETH_CALL_RETURN_TRUE","ETH_CALL_RETURN_FALSE"]);
+function fixture(profile,index,fixtureMode){
+  assert(fixtureMode===undefined||fixtureMode===ADVERSARIAL_FIXTURE,"UNREVIEWED_FIXTURE_VARIANT");
   const expected=allowed[profile?.id];
   if(!expected||profile.contract!==expected.contract||
      profile.sourceUnit!==expected.sourceUnit||profile.revision!=="4.9.6"||
@@ -56,12 +59,15 @@ function fixture(profile,index){
     "contract "+contractName+" is "+profile.contract+" {",
     'constructor() ERC20("OECL local research token", "OECL") {}',
     "function oeclResearchMint(address to, uint256 amount) external { _mint(to, amount); }",
+    ...(fixtureMode===ADVERSARIAL_FIXTURE ? [
+      "function transferFrom(address, address, uint256) public override returns (bool) { return false; }"
+    ] : []),
     "}",""
   ].join("\n");
   return {unit,contractName,solidity,sourceSha256:sha256(solidity),
     addsUnprotectedTestOnlyMint:true};
 }
-function planFor(sourceReport,originalArtifacts,fixtureArtifacts,fixtures){
+function planFor(sourceReport,originalArtifacts,fixtureArtifacts,fixtures,fixtureMode){
   assert.equal(sourceReport?.schemaVersion,"OECL_LOCKED_SOURCE_HYPOTHESES_V1");
   assert.equal(sourceReport.status,"COMPILER_RECONCILED_SOURCE_ONLY");
   assert.equal(sourceReport.candidateAdmission,"NOT_ADMITTED");
@@ -79,7 +85,7 @@ function planFor(sourceReport,originalArtifacts,fixtureArtifacts,fixtures){
   const exactPair=selected.map(x=>x.id).sort().join("|")===IDS.slice().sort().join("|");
   const capabilities=selected.map((src,i)=>{
     const original=originalArtifacts[i],deployed=fixtureArtifacts[i],wrap=fixtures[i],
-      expected=fixture(src,i);
+      expected=fixture(src,i,fixtureMode);
     const srcValid=Boolean(exactPair&&expected&&src.contract===allowed[src.id].contract&&
       src.sourceUnit===allowed[src.id].sourceUnit&&hex64(src.hypothesisId)&&
       sourceReport.participants[i].structuralPaths.some(p=>
@@ -106,6 +112,7 @@ function planFor(sourceReport,originalArtifacts,fixtureArtifacts,fixtures){
   const ready=capabilities.every(x=>x.status==="READY");
   const base={
     schemaVersion:"OECL_GENERIC_BALANCE_EVM_PLAN_V1",
+    ...(fixtureMode===undefined?{}:{fixtureMode}),
     scope:"PINNED_ERC20_LIKE_LOCAL_FIXTURES_ONLY",
     grammar:"ABI_AST_SELECTED_BALANCE_TRANSFER_WITH_BOUNDED_ADVERSARIAL_CONTROLS",
     sourceReportSha256:hash(sourceReport),
@@ -132,6 +139,7 @@ function planFor(sourceReport,originalArtifacts,fixtureArtifacts,fixtures){
 }
 function verifyPlan(plan){
   try{
+    if(plan?.fixtureMode!==undefined&&plan.fixtureMode!==ADVERSARIAL_FIXTURE)return false;
     if(!plan||plan.schemaVersion!=="OECL_GENERIC_BALANCE_EVM_PLAN_V1"||
       plan.scope!=="PINNED_ERC20_LIKE_LOCAL_FIXTURES_ONLY"||
       plan.executionGate!=="REVIEWED_CI_ONLY_EPHEMERAL_HARDHAT_31337"||
@@ -148,6 +156,9 @@ function verifyPlan(plan){
         plan.capabilities.some(c=>c.status!=="READY")||
         !Array.isArray(plan.cases)||plan.cases.length!==2)return false;
       for(let i=0;i<2;i++){
+        if(plan.fixtureMode!==undefined &&
+           plan.capabilities[i].fixtureSourceSha256!==fixture(plan.selected[i],i,plan.fixtureMode)?.sourceSha256)
+          return false;
         if(plan.cases[i].id!==plan.selected[i].id||
            JSON.stringify(plan.cases[i].steps)!==
            JSON.stringify(CASES.map(([id,execution,caller,signature])=>
@@ -157,6 +168,14 @@ function verifyPlan(plan){
       plan.cases?.length!==0)return false;
     return true;
   }catch{return false;}
+}
+function executionSteps(plan, index, through) {
+  const steps=plan.cases[index].steps;
+  if(through===undefined)return steps;
+  assert(["NO_ALLOWANCE_FROM","OVER_BALANCE"].includes(through),"RETEST_BINDING_NOT_SUPPORTED");
+  const end=steps.findIndex(step=>step.id===through);
+  assert(end>=0,"RETEST_BINDING_NOT_SUPPORTED");
+  return steps.slice(0,end+1);
 }
 function verifyWitness(plan,w){
   try{
@@ -173,8 +192,10 @@ function verifyWitness(plan,w){
     assert.equal(w.fixtureHasUnsafeResearchMint,true);
     assert(Array.isArray(w.deployments)&&w.deployments.length===2);
     assert(Array.isArray(w.participants)&&w.participants.length===2);
-    assert.equal(w.minedReceiptCount,10);
-    assert.equal(w.unminedNegativeCount,6);
+    const selected=executionSteps(plan,0,w.through);
+    const mined=selected.filter(step=>step.execution==="MINED").length;
+    assert.equal(w.minedReceiptCount,2*(mined+1));
+    assert.equal(w.unminedNegativeCount,2*(selected.length-mined));
     assert(Object.values(w.actors||{}).every(hex40));
     const receipt=r=>{
       assert(r&&hex32(r.txHash)&&hex32(r.blockHash));
@@ -184,14 +205,14 @@ function verifyWitness(plan,w){
       assert(hex40(r.fromAddress));assert(r.toAddress===null||hex40(r.toAddress));
     };
     for(let i=0;i<2;i++){
-      const p=w.participants[i],d=w.deployments[i],expected=plan.cases[i];
-      assert.equal(p.id,expected.id);assert.equal(d.id,expected.id);
+      const p=w.participants[i],d=w.deployments[i],expected=executionSteps(plan,i,w.through);
+      assert.equal(p.id,plan.cases[i].id);assert.equal(d.id,plan.cases[i].id);
       assert(hex40(p.contractAddress));assert.equal(d.contractAddress,p.contractAddress);
       assert(hex32(d.runtimeCodeKeccak256));receipt(d.receipt);
       assert.equal(d.receipt.toAddress,null);
-      assert.equal(p.cases.length,CASES.length);
-      for(let j=0;j<CASES.length;j++){
-        const item=p.cases[j],step=expected.steps[j];
+      assert.equal(p.cases.length,expected.length);
+      for(let j=0;j<expected.length;j++){
+        const item=p.cases[j],step=expected[j];
         for(const key of ["id","execution","caller","signature"])
           assert.equal(item[key],step[key]);
         const expectedMined=step.execution==="MINED";
@@ -202,16 +223,18 @@ function verifyWitness(plan,w){
           assert.equal(item.receipt.method,step.signature);
         }else{
           assert.equal(item.receipt,null);
-          assert.equal(item.simulation,"ETH_CALL_REVERT");
+          assert(UNMINED_RESULTS.includes(item.simulation));
           assert.deepEqual(item.before,item.after);
           assert.equal(item.statePreserved,true);
         }
       }
-      assert.equal(p.minedTransactions,4);
-      assert.equal(p.unminedNegativeControls,3);
+      assert.equal(p.minedTransactions,mined);
+      assert.equal(p.unminedNegativeControls,expected.length-mined);
       assert.deepEqual(p.finalState,p.cases[p.cases.length-1].after);
-      assert.equal(p.finalState.ownerBalance,"65");
-      assert.equal(p.finalState.recipientBalance,"35");
+      const recipientBalance=expected.some(step=>step.id==="TRANSFER_10")?35:
+        expected.some(step=>step.id==="TRANSFER_25")?25:0;
+      assert.equal(p.finalState.ownerBalance,String(100-recipientBalance));
+      assert.equal(p.finalState.recipientBalance,String(recipientBalance));
       assert.equal(p.finalState.attackerBalance,"0");
       assert.equal(p.finalState.totalSupply,"100");
       assert.equal(p.finalState.attackerAllowance,"0");
@@ -220,4 +243,4 @@ function verifyWitness(plan,w){
   }catch{return false;}
 }
 module.exports={sha256,hash,hex32,hex40,allowed,IDS,POLICY,CASES,TYPE_SPECS,
-  checkAbi,fixture,planFor,verifyPlan,verifyWitness};
+  checkAbi,fixture,planFor,verifyPlan,verifyWitness,executionSteps,UNMINED_RESULTS,ADVERSARIAL_FIXTURE};

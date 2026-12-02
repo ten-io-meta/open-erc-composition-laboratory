@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { ScientificExecutionRuntimeOptions } from "../laboratory/scientific-execution-runtime/ScientificExecutionRuntimeOptions.js";
 import {
     readFile
 } from "fs/promises";
@@ -71,6 +73,61 @@ import {
 } from "../laboratory/scientific-provenance-closure/ScientificProvenanceClosureEngine.js";
 
 async function main(): Promise<void> {
+    if (process.argv[2] === "--generic-balance-cycle") {
+        const { runGenericBalanceCycle } = await import("./run-generic-balance-cycle.js");
+        console.log(JSON.stringify(runGenericBalanceCycle(process.argv.slice(3)), null, 2));
+        return;
+    }
+
+
+    const localArguments = [
+        process.env.OECL_BALANCE_DEPENDENCY, process.env.OECL_BALANCE_PRIOR,
+        process.env.OECL_BALANCE_PRIOR_PIN, process.env.OECL_BALANCE_CAMPAIGN
+    ];
+    const output = localArguments[3];
+    let reviewedCapability: import("../laboratory/orchestration/scientific-pipeline/ScientificPipeline.js").ReviewedExperimentalCapability | undefined;
+    if (output) {
+        if (!localArguments.every((argument): argument is string => Boolean(argument))) {
+            throw new Error("GENERIC_BALANCE_CAPABILITY_CONFIGURATION_INCOMPLETE");
+        }
+        const { existsSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const { runBalanceInvestigation } = await import("./run-generic-balance-cycle.js");
+        const stage = existsSync(join(output, "follow-up.json")) ? "RESUME" : "PLAN_NEXT";
+        reviewedCapability = {
+            id: "GENERIC_BALANCE_LOCAL_FIXTURE_V1",
+            run: runtime => runBalanceInvestigation(localArguments, runtime, stage)
+        };
+    }
+
+    const privateRoot = process.env.OECL_PRIVATE_RESEARCH_ROOT;
+    if (!privateRoot) throw new Error("OECL_PRIVATE_RESEARCH_ROOT_REQUIRED");
+    const exportPipeline = await ExportPipeline.prepare({
+        privateRoot,
+        previousCampaign: process.env.OECL_PRIVATE_PREVIOUS_CAMPAIGN,
+        previousSealSha256: process.env.OECL_PRIVATE_PREVIOUS_SEAL_SHA256,
+        continuityArtifacts: [
+            "scientific-knowledge-evolution-results/OECL-V2-SCIENTIFIC-KNOWLEDGE-EVOLUTION.json",
+            "scientific-evidence-assimilation-results/OECL-V2-SCIENTIFIC-EVIDENCE-ASSIMILATION.json",
+            "scientific-evidence-accumulator-results/OECL-V2-SCIENTIFIC-EVIDENCE-ACCUMULATOR.json",
+            "scientific-memory-results/OECL-V2-SCIENTIFIC-MEMORY.json"
+        ]
+    });
+
+    const taskPath = process.env.OECL_SUPERVISED_TASK;
+    let supervisedHardhat: ScientificExecutionRuntimeOptions["supervisedHardhat"];
+    if (taskPath) {
+        const bytes = await readFile(taskPath);
+        const pin = process.env.OECL_SUPERVISED_TASK_SHA256;
+        if (createHash("sha256").update(bytes).digest("hex") !== pin) {
+            throw new Error("OECL_SUPERVISED_TASK_DIGEST");
+        }
+        supervisedHardhat = JSON.parse(bytes.toString("utf8"));
+        if (!supervisedHardhat?.plan || !supervisedHardhat.build ||
+            typeof supervisedHardhat.checkout !== "string" || !supervisedHardhat.checkout.trim()) {
+            throw new Error("OECL_SUPERVISED_TASK_INVALID");
+        }
+    }
 
     const runStartedAt =
         new Date().toISOString();
@@ -200,6 +257,9 @@ const knowledge =
         await new ScientificPipeline().run({
 
             campaignId,
+            reviewedCapability,
+            supervisedHardhat,
+            readPrevious: exportPipeline.readPrevious.bind(exportPipeline),
 
                     sourceIndependenceAssessments:
             sourceIndependence.assessments,
@@ -229,6 +289,14 @@ refinedHypotheses:
     knowledge.refinedHypotheses
 
         });
+if (scientific.reviewedExperiment) {
+    const { writeFile } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    await writeFile(join(output!, campaignId + ".json"), JSON.stringify({
+        campaignId, ...scientific.reviewedExperiment
+    }, null, 2) + "\n", { flag: "wx" });
+    console.log("OECL_REVIEWED_EXPERIMENT", scientific.reviewedExperiment.capabilityId);
+}
 console.log("");
 console.log("=== SCIENTIFIC POLARITY TRACE DIAGNOSTIC ===");
 
@@ -294,7 +362,10 @@ const scientificReferentialIntegrityResult =
         campaignId,
         scientific.scientificKnowledgeEvolution,
         knowledge.researchConclusions,
-        knowledge.crossSourcePatterns
+        knowledge.crossSourcePatterns,
+        supervisedHardhat?.checkout ? {
+            knowledgeId: supervisedHardhat.targetId, statement: supervisedHardhat.plan.claim
+        } : undefined
     );
 
 /*
@@ -1937,7 +2008,7 @@ scientificRuntimeOutcomeAdapterSkippedIgnored:
      */
 
     const exportResult =
-        await new ExportPipeline().run(
+        await exportPipeline.run(
             outputs
         );
 
@@ -1966,6 +2037,10 @@ scientificRuntimeOutcomeAdapterSkippedIgnored:
         );
 
     }
+
+    const seal = await exportPipeline.sealCampaign();
+    console.log("OECL_PRIVATE_SEAL_SHA256", seal);
+    console.log("OECL_PRIVATE_CAMPAIGN", exportPipeline.campaignDirectory);
 
     /*
      * ==================================================
@@ -2766,33 +2841,15 @@ console.log(
 );
 
 console.log("");
-console.log("Pipeline exported:");
-
-console.log(
-    "./pipeline-results/OECL-V2-PIPELINE.json"
-);
-
-console.log("");
 console.log("OECL V2 finished.");
 
 }
 
-main().catch(
-    error => {
-
-        console.error("");
-        console.error(
-            "OECL V2 Pipeline failed."
-        );
-
-        console.error(
-            error instanceof Error
-                ? error.stack ??
-                  error.message
-                : error
-        );
-
-        process.exit(1);
-
-    }
-);
+main().catch((error: unknown) => {
+    const safeErrors = new Set([
+        "OECL_SUPERVISED_TASK_DIGEST", "OECL_SUPERVISED_TASK_INVALID", "OECL_SUPERVISED_TASK_UNRESOLVED"
+    ]);
+    console.error(error instanceof Error && safeErrors.has(error.message)
+        ? error.message : "OECL_V2_PIPELINE_FAILED");
+    process.exitCode = 1;
+});
