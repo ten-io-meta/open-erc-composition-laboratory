@@ -3,6 +3,8 @@ name: OECL Independent Vault Donation Counterexample Local EVM
 on:
   pull_request:
     paths:
+      - 'research-fixtures/solmate/**'
+      - 'scripts/check-solmate-publication-boundary.cjs'
       - "laboratory/scientific-open-source-worker/VaultDonationCounterexample.cjs"
       - "laboratory/scientific-open-source-worker/run-vault-donation-counterexample.cjs"
       - "scripts/review-vault-donation-counterexample.cjs"
@@ -67,8 +69,13 @@ jobs:
           node -e 'const w=require("./output/vault-donation-witness.json");if(w.minedReceipts!==16||w.unminedControls!==10||w.unminedSuccesses!==2||w.scopedHypothesis.verdict!=="REFUTED_IN_LOCAL_TEST_FIXTURES"||w.candidateAdmission!=="NOT_ADMITTED")throw Error("DONATION_WITNESS_UNVERIFIED")'
       - name: Independently reject edited financial balances, forged receipts and incorrect conclusions
         run: node oecl/scripts/check-vault-donation-falsifiers.cjs output
-      - uses: actions/upload-artifact@v4
+      - name: Gate publication of report-only Solmate evidence
+        id: publication_boundary
         if: always()
+        run: |
+          node oecl/scripts/check-solmate-publication-boundary.cjs --artifacts output vault-donation-plan.json vault-donation-witness.json solmate-blind-probe.json
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.publication_boundary.outcome == 'success'
         with:
           name: oecl-vault-donation-local-witness
           path: output/*.json
@@ -120,8 +127,13 @@ jobs:
           node oecl/laboratory/scientific-open-source-worker/run-vault-donation-counterexample.cjs plan dependency-source solmate-source independent
       - name: Independently check shares, receipt events and state-sensitive withdrawal validity
         run: node oecl/scripts/review-vault-donation-counterexample.cjs archived independent
-      - uses: actions/upload-artifact@v4
+      - name: Gate publication of report-only Solmate evidence
+        id: publication_boundary
         if: always()
+        run: |
+          node oecl/scripts/check-solmate-publication-boundary.cjs --artifacts independent vault-donation-plan.json vault-donation-independent-review.json solmate-blind-probe.json
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.publication_boundary.outcome == 'success'
         with:
           name: oecl-independent-donation-economic-review
           path: independent/*.json

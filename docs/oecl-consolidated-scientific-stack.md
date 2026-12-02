@@ -177,3 +177,14 @@ This is a new bounded reproduction with an explicitly identified toolchain,
 not a claim that the historical witness or all dependency bytes are unchanged.
 The exact candidate gate pins both the original and adapted workflow blobs.
 Actual execution and agreement remain required; no scientific verdict is promoted.
+
+## Prospective Solmate fixture license and publication boundary
+
+The separately identified AGPL-3.0-only experimental fixture changes
+source/compiler identity for prospective runs only. The historical
+quality bridge retains its original pinned scientific source and toolchain.
+Its only additional change is the candidate's report-publication gate.
+See [Solmate experimental licensing boundary](oecl-solmate-license-boundary.md)
+for attribution, limitations, report controls and outstanding human review.
+The earlier 71/72 byte-identity statement describes the pre-license candidate,
+not the new prospective fixture and its publication workflows.

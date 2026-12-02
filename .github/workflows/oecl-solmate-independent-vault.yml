@@ -3,6 +3,8 @@ name: OECL Solmate Independent ERC4626 Cross-Implementation Local EVM
 on:
   pull_request:
     paths:
+      - 'research-fixtures/solmate/**'
+      - 'scripts/check-solmate-publication-boundary.cjs'
       - "laboratory/scientific-open-source-worker/SolmateCrossVaultProtocol.cjs"
       - "laboratory/scientific-open-source-worker/run-solmate-cross-vault-evm.cjs"
       - "scripts/check-solmate-pinned-source.cjs"
@@ -70,8 +72,13 @@ jobs:
           node -e 'const w=require("./output/solmate-grammar-witness.json");if(w.minedReceipts!==14||w.unminedControls!==8||!w.sameTypedGrammarProgramAcrossImplementations||w.arbitrarySolidityExecutionEnabled||w.candidateAdmission!=="NOT_ADMITTED")throw Error("UNTRUSTED_SOLMATE_EVM_EVIDENCE")'
       - name: Reject forged receipts, source links and ledger reports
         run: node oecl/scripts/check-solmate-cross-vault-falsifiers.cjs output
-      - uses: actions/upload-artifact@v4
+      - name: Gate publication of report-only Solmate evidence
+        id: publication_boundary
         if: always()
+        run: |
+          node oecl/scripts/check-solmate-publication-boundary.cjs --artifacts output solmate-blind-probe.json solmate-grammar-plan.json solmate-grammar-witness.json
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.publication_boundary.outcome == 'success'
         with:
           name: oecl-solmate-cross-implementation-local-evidence
           path: output/*.json
@@ -121,8 +128,13 @@ jobs:
           node oecl/laboratory/scientific-open-source-worker/run-solmate-cross-vault-evm.cjs plan dependency-source solmate-source independent
       - name: Independently review archived receipts, events and conservation math
         run: node oecl/scripts/review-solmate-cross-vault-evm.cjs archived independent
-      - uses: actions/upload-artifact@v4
+      - name: Gate publication of report-only Solmate evidence
+        id: publication_boundary
         if: always()
+        run: |
+          node oecl/scripts/check-solmate-publication-boundary.cjs --artifacts independent solmate-grammar-plan.json solmate-independent-review.json
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.publication_boundary.outcome == 'success'
         with:
           name: oecl-solmate-independent-second-runner-review
           path: independent/*.json

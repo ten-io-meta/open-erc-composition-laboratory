@@ -13,6 +13,21 @@ const SHARED_MAIN="2de920f3ceeb1ed2a5256f6123fb10841d5818cb";
 const CONSOLIDATED_MAIN="f7d64eaa0da0f46cc6a916c46830cecdb1533771";
 const ORIGINAL_51="4c7cd9521a2e0e49754bbff9fc311aad8f181319";
 const INTEGRATION_MERGE="e5ee94b89fc6749c108c040a8db120389dc547ff";
+const PRE_LICENSE_CANDIDATE="c9eda129a449bd37dd693b49a5a5aec0dfb9d729";
+// Reviewed exact delta: original pre-license blob (or null for new paths), replacement blob.
+const licenseDelta=new Map([
+ [".github/workflows/oecl-auto-counterexample-proposal.yml",["7d3cd947d2fb91e28c8a10b64c22bfc79cfb082a","c68eab142842c4197f3c046af58e5fee7c87dc00"]],
+ [".github/workflows/oecl-consolidated-scientific-integrity.yml",["9f2f893340ebe32e261c0a094aaf61fc7dc06872","ad0cd279649de57f81c89ac574ff30f5b4afa6fa"]],
+ [".github/workflows/oecl-reproduction-quality-bridge.yml",["ab9315281f2a30932c8608f8fd2819cfc94632f8","10a8a91a1bfb5ae362012e07e1a6c5097554a0b8"]],
+ [".github/workflows/oecl-solmate-independent-vault.yml",["3efddc25a7f3c42cea2b9b2f53ae3796d112ada8","9f44a3738fca17682ba04565db1bd27e0b61ec32"]],
+ [".github/workflows/oecl-vault-donation-counterexample.yml",["caadb1a650c2dc113c6939c9e83b3b76290d3ad5","5a05a9bd3c0587383e5b7ab89c1dda47c2edace5"]],
+ ["docs/oecl-consolidated-scientific-stack.md",["d2bf229c600b5c24efc1570f41704e647e809368","6a590c9fb485e3700d23d3bfc57103634f13f10f"]],
+ ["docs/oecl-solmate-license-boundary.md",[null,"0ad91425c3e1cddf8dce491ff304c723439f92ce"]],
+ ["laboratory/scientific-open-source-worker/SolmateCrossVaultProtocol.cjs",["70b60a5f06762b1c8cb1254f647f11a8c17cdaaf","380133497783385a1a6fad707218a8f17da446df"]],
+ ["research-fixtures/solmate/COPYING",[null,"0c97efd25b5974b974ed9a8a18207bc4f55bb338"]],
+ ["research-fixtures/solmate/OECL_SolmateVaultResearch.sol",[null,"55e0c03e2bf71d2f521819d8bd87e516f57ddd45"]],
+ ["scripts/check-solmate-publication-boundary.cjs",[null,"9022ca609964da0cdae0441cabdb3f4f97865228"]],
+]);
 const researchFiles={
   ".github/workflows/oecl-auto-counterexample-proposal.yml": "A",
   ".github/workflows/oecl-erc4626-blind-probe.yml": "A",
@@ -107,7 +122,7 @@ assert.equal(git("merge-base",RESEARCH,QUALITY),SHARED_MAIN,
 const parents=git("rev-list","--parents","-n","1",INTEGRATION_MERGE).split(" ");
 assert.deepEqual(parents,[INTEGRATION_MERGE,QUALITY,RESEARCH],
  "ORIGINAL_MERGE_IS_NOT_A_TWO_PARENT_SOURCE_QUALITY_CONSOLIDATION");
-for(const ref of [RESEARCH,QUALITY,INTEGRATION_MERGE,CONSOLIDATED_MAIN,ORIGINAL_51]){
+for(const ref of [RESEARCH,QUALITY,INTEGRATION_MERGE,CONSOLIDATED_MAIN,ORIGINAL_51,PRE_LICENSE_CANDIDATE]){
  execFileSync("git",["merge-base","--is-ancestor",ref,"HEAD"]);
 }
 const overlap=Object.keys(researchFiles).filter(x=>Object.hasOwn(qualityFiles,x));
@@ -127,6 +142,14 @@ assertExactPaths(diff(SHARED_MAIN,ORIGINAL_51),originalExpected);
 const sharedRoot="laboratory/orchestration/export-pipeline/ExportPipeline.ts";
 const expected=new Map(originalExpected);
 expected.set(sharedRoot,"M");
+for(const [filename,[before,after]] of licenseDelta){
+ if(before===null) expected.set(filename,"A");
+ else assert.equal(git("rev-parse",PRE_LICENSE_CANDIDATE+":"+filename),before,"PRE_LICENSE_BLOB_CHANGED:"+filename);
+ assert.equal(git("rev-parse","HEAD:"+filename),after,"REVIEWED_LICENSE_BOUNDARY_BLOB_CHANGED:"+filename);
+}
+const licensePaths=new Map([...licenseDelta].map(([filename,[before]])=>[filename,before===null?"A":"M"]));
+licensePaths.set("scripts/check-consolidated-evidence-stacks.cjs","M");
+assertExactPaths(diff(PRE_LICENSE_CANDIDATE,"HEAD"),licensePaths);
 assertExactPaths(diff(CONSOLIDATED_MAIN,"HEAD"),expected);
 const approvedMainChanges=diff(SHARED_MAIN,CONSOLIDATED_MAIN);
 assert.equal(approvedMainChanges.length,70,"APPROVED_MAIN_INVENTORY_CHANGED");
@@ -138,26 +161,39 @@ const allowedAdaptations=new Set(["docs/oecl-consolidated-scientific-stack.md","
 for(const path of Object.keys(extras)){
  if(!allowedAdaptations.has(path)) assert.equal(git("rev-parse","HEAD:"+path),git("rev-parse",ORIGINAL_51+":"+path),"ORIGINAL_51_METADATA_CHANGED:"+path);
 }
-// One explicitly reviewed infrastructure-only adaptation. Preserve the
-// original workflow in the parent and pin its replacement, not a wildcard exception.
+// The original scientific bytes are still fixed in their parent. Only the
+// reviewed prospective fixture producer and publication workflows may differ.
+// The historical quality-bridge scientific checkout is unchanged.
 const bridgePath=".github/workflows/oecl-reproduction-quality-bridge.yml";
 const originalBridgeBlob="aeb765ad24b9d4d41aa3c18aab930f4228ed2b7f";
-const reviewedBridgeBlob="ab9315281f2a30932c8608f8fd2819cfc94632f8";
+const priorBridgeBlob="ab9315281f2a30932c8608f8fd2819cfc94632f8";
+const reviewedBridgeBlob=licenseDelta.get(bridgePath)[1];
+let unchangedScientificBlobs=0;
+const scientificExceptions=[];
 function reviewOriginalBytes(origin,files){
  for(const filename of Object.keys(files)){
   const expectedBlob=git("rev-parse",origin+":"+filename);
   const actualBlob=git("rev-parse","HEAD:"+filename);
-  if(origin===QUALITY && filename===bridgePath){
-   assert.equal(expectedBlob,originalBridgeBlob,"HISTORIC_BRIDGE_CHANGED");
-   assert.equal(actualBlob,reviewedBridgeBlob,"REVIEWED_AUDITED_BRIDGE_CHANGED");
+  if(licenseDelta.has(filename)){
+   const [before,after]=licenseDelta.get(filename);
+   if(origin===QUALITY && filename===bridgePath){
+    assert.equal(expectedBlob,originalBridgeBlob,"HISTORIC_BRIDGE_CHANGED");
+    assert.equal(before,priorBridgeBlob,"PRE_LICENSE_AUDITED_BRIDGE_CHANGED");
+   }else{
+    assert.equal(expectedBlob,before,"ORIGINAL_SCIENTIFIC_BLOB_CHANGED:"+filename);
+   }
+   assert.equal(actualBlob,after,"REVIEWED_LICENSE_BOUNDARY_BLOB_CHANGED:"+filename);
+   scientificExceptions.push({path:filename,originalBlob:expectedBlob,preLicenseBlob:before,reviewedBlob:after});
    continue;
   }
-  assert.equal(actualBlob,expectedBlob,
-   "REVIEWED_SCIENTIFIC_SOURCE_OR_QUALITY_CHANGED:"+filename);
+  assert.equal(actualBlob,expectedBlob,"REVIEWED_SCIENTIFIC_SOURCE_OR_QUALITY_CHANGED:"+filename);
+  unchangedScientificBlobs++;
  }
 }
 reviewOriginalBytes(RESEARCH,researchFiles);
 reviewOriginalBytes(QUALITY,qualityFiles);
+assert.equal(unchangedScientificBlobs,67,"UNEXPECTED_SCIENTIFIC_BLOB_COVERAGE");
+assert.equal(scientificExceptions.length,5,"UNEXPECTED_SCIENTIFIC_EXCEPTION_COUNT");
 const candidate=git("rev-parse","HEAD");
 console.log("OECL_SCIENTIFIC_STACK_CONSOLIDATION_INTEGRITY_PASS",
  JSON.stringify({head:candidate,originalMerge:INTEGRATION_MERGE,
@@ -170,8 +206,12 @@ console.log("OECL_SCIENTIFIC_STACK_CONSOLIDATION_INTEGRITY_PASS",
  adaptedSharedRoot:sharedRoot,
  reviewedIntegrationPaths:expected.size,
  overlappingPaths:0,
- originalResearchAndQualityBlobsUnchanged:71,
+ originalResearchAndQualityBlobsUnchanged:unchangedScientificBlobs,
+ preLicenseCandidate:PRE_LICENSE_CANDIDATE,
  reviewedInfrastructureException:{path:bridgePath,originalBlob:originalBridgeBlob,reviewedBlob:reviewedBridgeBlob},
+ reviewedScientificExceptions:scientificExceptions,
+ licenseBoundaryPaths:licensePaths.size,
+ legalReviewCompleted:false,
  allResearchAndQualityBlobsByteIdentical:false,
  userMergeRequired:true,
  sourceOrEvmAuthorizedForPublicUse:false,

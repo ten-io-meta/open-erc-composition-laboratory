@@ -61,18 +61,9 @@ function compile(solc,sources){
 }
 function solmateFixture(){
  const unit="OECL_SolmateVaultResearch.sol",contract="OECLSolmateVaultResearch";
- const solidity=[
-  "// SPDX-License-Identifier: MIT",
-  "pragma solidity ^0.8.20;",
-  'import {ERC4626 as SolmateERC4626} from "solmate/src/tokens/ERC4626.sol";',
-  'import {ERC20 as SolmateERC20} from "solmate/src/tokens/ERC20.sol";',
-  "contract "+contract+" is SolmateERC4626 {",
-  'constructor(address asset_) SolmateERC4626(SolmateERC20(asset_), "OECL Solmate Vault", "OES") {}',
-  "function totalAssets() public view override returns (uint256) {",
-  "  return asset.balanceOf(address(this));",
-  "}",
-  "}",""
- ].join("\n");
+ // The combined Solmate-derived fixture is separately marked AGPL-3.0-only.
+ const solidity=fs.readFileSync(path.resolve(__dirname,"../../research-fixtures/solmate/OECL_SolmateVaultResearch.sol"),"utf8");
+ assert(solidity.startsWith("// SPDX-License-Identifier: AGPL-3.0-only\n"),"SOLMATE_FIXTURE_LICENSE_MISSING");
  return {unit,contract,solidity,sourceSha256:sha256(Buffer.from(solidity,"utf8")),
   assetsCalculatedFromRealUnderlyingBalance:true,testOnly:true};
 }
